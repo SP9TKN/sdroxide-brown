@@ -223,8 +223,12 @@ pub fn from_hamlib_mode(s: &str) -> Option<Mode> {
 /// Passband edges for a mode at a requested Hamlib width, keeping the mode's
 /// own sideband placement.
 pub fn filter_for(mode: Mode, width_hz: i32) -> (f32, f32) {
-    let w = (width_hz as f32).clamp(50.0, mode.max_filter_hz());
     let (dlo, dhi) = mode.default_filter();
+    // `max_filter_hz` is how far one edge may go from the carrier, so a filter
+    // centred on it may be twice as wide.
+    let centred = dlo < 0.0 && dhi > 0.0;
+    let max = if centred { 2.0 * mode.max_filter_hz() } else { mode.max_filter_hz() };
+    let w = (width_hz as f32).clamp(50.0, max);
     if dlo >= 0.0 {
         // Upper-sideband style: keep the low edge, move the high one.
         (dlo, dlo + w)

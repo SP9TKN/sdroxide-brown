@@ -953,6 +953,9 @@ mod tests {
         assert_eq!(cmds, vec![Command::SetFilter { rx: RxId::Main, lo: -6000.0, hi: 6000.0 }]);
         let (_, same) = run_with("M FM 10000", &s, &RigctldConfig::default());
         assert!(same.is_empty(), "the width already in force is no change");
+        // An edge may go 24 kHz from the carrier, so 25 kHz across is not clipped.
+        let (_, wide) = run_with("M FM 25000", &s, &RigctldConfig::default());
+        assert_eq!(wide, vec![Command::SetFilter { rx: RxId::Main, lo: -12500.0, hi: 12500.0 }]);
     }
 
     #[test]
