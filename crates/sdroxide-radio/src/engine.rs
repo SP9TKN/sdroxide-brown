@@ -3730,6 +3730,13 @@ struct Engine {
     /// [`Engine::tune_refused`] and the session written on the way out, and both
     /// have to treat zero as "no record" rather than as a frequency.
     good_vfo_hz: f64,
+    /// Last satellite CAT frequency sent to a CAT rig, for rate-limiting.
+    /// Zero means "nothing sent yet".
+    sat_cat_last_freq: f64,
+    /// Last VFO B frequency sent (SAT uplink), for rate-limiting.
+    sat_vfo_b_last_freq: f64,
+    /// Whether the rig's split is currently on (SAT lock).
+    sat_split_on: bool,
     /// The centre an open attempt on this radio failed at, and which a later
     /// attempt should therefore not simply repeat.
     ///
@@ -5184,6 +5191,9 @@ fn engine_thread(
         // Where the source opened — or, when it never opened, what was last
         // recorded; see the note where that is worked out.
         good_vfo_hz: seeded_good_vfo_hz,
+        sat_cat_last_freq: 0.0,
+        sat_vfo_b_last_freq: 0.0,
+        sat_split_on: false,
         // Nothing has been refused yet on a front end that opened, so the first
         // attempt is made at the dial and only its failure arms the fallback.
         refused_center_hz: seeded_refused_center_hz,
@@ -7174,6 +7184,18 @@ impl Engine {
                 // end put there (`rig_cw_offset_hz`). Taking it back out is what
                 // stops the readout climbing by one pitch per poll.
                 let hz = hz - self.rig_cw_offset_hz();
+                // SAT Doppler (step 1, RX only): when a satellite lock is
+                // active with Doppler correction, the rig's VFO sits on the
+                // corrected downlink, not the nominal dial. If the rig reports
+                // that corrected frequency back, it is our own write's echo —
+                // not an operator dial move — so adopt nothing and keep the
+                // dial on its published frequency.
+                if self.sat_lock.as_ref().is_some_and(|l| l.track.corrections_active) {
+                    let good = self.good_vfo_hz;
+                    if (hz - good).abs() < 15.0 {
+                        return;
+                    }
+                }
                 match self.state.active_vfo {
                     Vfo::A => self.state.vfo_a_hz = hz,
                     Vfo::B => self.state.vfo_b_hz = hz,
@@ -14351,9 +14373,24 @@ impl Engine {
         };
         if self.audio_mode && cfg.doppler {
             let _ = self.event_tx.send(RadioEvent::Notice(Some(
-                "CAT rig: satellite tracking runs, but Doppler correction needs an IQ front end"
+                "CAT rig: satellite RX Doppler correction via CAT (experimental)"
                     .into(),
             )));
+            // Step 2: set VFO B to the initial uplink and enable split.
+            if let Some(u) = cfg.uplink {
+                let up = u.uplink_for(self.state.active_freq_hz()) + self.state.xit.effective_hz();
+                self.source.set_vfo_b_freq(up);
+                self.sat_vfo_b_last_freq = up;
+            }
+            // Step 2c: set VFO B mode to the current mode (uplink mode).
+            self.source.set_vfo_b_mode(self.state.rx[0].mode);
+            // CTCSS on VFO B: use the tone from the lock config if present,
+            // otherwise default to 67 Hz (ISS repeater).
+            let tone = cfg.ctcss_hz.unwrap_or(67.0);
+            self.source.set_vfo_b_ctcss(tone);
+            self.source.split_on();
+            self.source.set_sat_split_on(true);
+            self.sat_split_on = true;
         }
         self.stop_scan_for_operator();
         // The dial goes to the nominal downlink through the normal tuning
@@ -14405,6 +14442,12 @@ impl Engine {
     fn stop_sat_lock(&mut self) {
         if self.sat_lock.take().is_none() {
             return;
+        }
+        // Step 2: restore the rig's split state.
+        if self.sat_split_on {
+            self.source.split_off();
+            self.source.set_sat_split_on(false);
+            self.sat_split_on = false;
         }
         if let Some(tx) = self.tx.as_mut() {
             tx.sat_nco = None;
@@ -14521,7 +14564,7 @@ impl Engine {
                 t.uplink_hz = f_up;
                 t.visible = o.el_deg > 0.0;
                 t.stale_elements = false;
-                t.corrections_active = lock.cfg.doppler && !self.audio_mode;
+                t.corrections_active = lock.cfg.doppler;
                 (t.doppler_rx_hz, t.doppler_tx_hz) = if t.corrections_active {
                     (
                         sdroxide_types::doppler_rx_hz(f_down, o.range_rate_km_s),
@@ -14845,6 +14888,13 @@ impl Engine {
     fn sat_rx_doppler_hz(&self) -> f64 {
         match &self.sat_lock {
             Some(l) if l.track.corrections_active => l.track.doppler_rx_hz,
+            _ => 0.0,
+        }
+    }
+
+    fn sat_tx_doppler_hz(&self) -> f64 {
+        match &self.sat_lock {
+            Some(l) if l.track.corrections_active => l.track.doppler_tx_hz,
             _ => 0.0,
         }
     }
@@ -18225,11 +18275,46 @@ impl Engine {
             // old station here as it does on the DDC path below, which a CAT
             // rig never reaches.
             self.note_rds_dial(dial);
-            if self.source.set_center_hz(dial).is_ok() {
-                // The rig took the dial: this is where a refused tune goes back
-                // to. Tracked here rather than in `keep_vfo_in_span`, which a
-                // CAT rig never reaches.
-                self.note_frequency_taken(dial);
+            // SAT Doppler (step 1, RX only): for a CAT rig with an active lock
+            // and Doppler enabled, the rig's VFO is steered to the corrected
+            // downlink instead of the nominal dial. The dial itself stays on the
+            // published frequency so tuning stays relative to nominal.
+            // Rate-limited: only send when the correction has changed by more
+            // than 1 Hz (1 Hz resolution, per SP9TKN). Never during TX.
+            let corrected = if !self.tx_active
+                && self.sat_lock.as_ref().is_some_and(|l| l.track.corrections_active)
+            {
+                dial + self.sat_rx_doppler_hz()
+            } else {
+                dial
+            };
+            // Rate limit: only send if changed by > 1 Hz from last sent.
+            let should_send = (corrected - self.sat_cat_last_freq).abs() > 1.0
+                || self.sat_cat_last_freq == 0.0;
+            if should_send && self.source.set_center_hz(corrected).is_ok() {
+                // The rig took the (possibly corrected) frequency: this is where
+                // a refused tune goes back to. Tracked here rather than in
+                // `keep_vfo_in_span`, which a CAT rig never reaches.
+                self.note_frequency_taken(corrected);
+                self.sat_cat_last_freq = corrected;
+            }
+            // Step 2b/2c: VFO B + split (only when sat lock is active and
+            // corrections are on). Set VFO B to the corrected uplink and enable
+            // split once. Update VFO B when the uplink changes by > 1 Hz.
+            if !self.tx_active
+                && self.sat_lock.as_ref().is_some_and(|l| l.track.corrections_active)
+            {
+                let up = self.sat_lock.as_ref().unwrap().track.uplink_hz.unwrap_or(0.0)
+                    + self.sat_tx_doppler_hz()
+                    + self.state.xit.effective_hz();
+                if !self.sat_split_on {
+                    self.source.split_on();
+                    self.sat_split_on = true;
+                }
+                if (up - self.sat_vfo_b_last_freq).abs() > 500.0 || self.sat_vfo_b_last_freq == 0.0 {
+                    self.source.set_vfo_b_freq(up);
+                    self.sat_vfo_b_last_freq = up;
+                }
             }
             self.update_display_center();
             return;
@@ -18298,7 +18383,14 @@ impl Engine {
     /// filters on the uplink's band rather than the downlink's.
     fn tx_target_hz(&self) -> f64 {
         match self.sat_lock.as_ref().and_then(|l| l.cfg.uplink) {
-            Some(u) => u.uplink_for(self.state.active_freq_hz()) + self.state.xit.effective_hz(),
+            Some(u) => {
+                let up = u.uplink_for(self.state.active_freq_hz()) + self.state.xit.effective_hz();
+                if self.sat_lock.as_ref().is_some_and(|l| l.track.corrections_active) {
+                    up + self.sat_tx_doppler_hz()
+                } else {
+                    up
+                }
+            }
             None => self.state.tx_freq_hz(),
         }
     }
@@ -18753,7 +18845,14 @@ impl Engine {
             let txf = match self.sat_lock.as_ref() {
                 Some(l) => match l.cfg.uplink {
                     Some(u) => {
-                        u.uplink_for(self.state.active_freq_hz()) + self.state.xit.effective_hz()
+                        let up = u.uplink_for(self.state.active_freq_hz()) + self.state.xit.effective_hz();
+                        // SAT Doppler (step 2): pre-correct the uplink so the
+                        // satellite hears the published frequency.
+                        if self.sat_lock.as_ref().is_some_and(|l| l.track.corrections_active) {
+                            up + self.sat_tx_doppler_hz()
+                        } else {
+                            up
+                        }
                     }
                     None => {
                         return self.deny_tx(
@@ -18873,7 +18972,13 @@ impl Engine {
             // On a radio that makes its own CW carrier the VFO *is* the transmit
             // frequency, and the contact sits a sidetone above the dial — the
             // same offset the receive window already rides on.
-            let rig_txf = txf + self.rig_cw_offset_hz();
+            // SAT Doppler (step 2): with split on, VFO B already carries the
+            // uplink, so VFO A stays on the downlink — no frequency change on TX.
+            let rig_txf = if self.sat_split_on {
+                self.state.active_freq_hz()
+            } else {
+                txf + self.rig_cw_offset_hz()
+            };
             // Every rail has passed and the station is about to be on the air.
             // The external T/R switch leads the RF — contacts first, drive
             // second, always — which is the one guarantee that whole subsystem

@@ -150,6 +150,55 @@ pub fn frame(radio: u8, cmd: u8, data: &[u8]) -> Vec<u8> {
 pub fn set_freq_frame(radio: u8, hz: f64) -> Vec<u8> {
     frame(radio, 0x05, &encode_freq(hz))
 }
+
+/// Select VFO A (CI-V `0x07 00`).
+pub fn select_vfo_a_frame(radio: u8) -> Vec<u8> {
+    frame(radio, 0x07, &[0x00])
+}
+
+/// Select VFO B (CI-V `0x07 01`).
+pub fn select_vfo_b_frame(radio: u8) -> Vec<u8> {
+    frame(radio, 0x07, &[0x01])
+}
+
+/// Switch split on (CI-V `0x0F 01`).
+pub fn split_on_frame(radio: u8) -> Vec<u8> {
+    frame(radio, 0x0F, &[0x01])
+}
+
+/// Switch split off (CI-V `0x0F 00`).
+pub fn split_off_frame(radio: u8) -> Vec<u8> {
+    frame(radio, 0x0F, &[0x00])
+}
+
+/// Set VFO B's frequency: select VFO B, set the frequency, then select VFO A.
+pub fn set_freq_vfo_b_frames(radio: u8, hz: f64) -> Vec<Vec<u8>> {
+    vec![
+        frame(radio, 0x07, &[0x01]), // select VFO B
+        frame(radio, 0x05, &encode_freq(hz)), // set frequency
+        frame(radio, 0x07, &[0x00]), // select VFO A
+    ]
+}
+
+/// Set VFO B's mode: select VFO B, set mode, then select VFO A.
+pub fn set_mode_vfo_b_frames(radio: u8, mode_byte: u8) -> Vec<Vec<u8>> {
+    vec![
+        frame(radio, 0x07, &[0x01]), // select VFO B
+        frame(radio, 0x06, &[mode_byte]), // set mode
+        frame(radio, 0x07, &[0x00]), // select VFO A
+    ]
+}
+
+/// Enable CTCSS tone on VFO B: select VFO B, set tone freq, tone on, select VFO A.
+pub fn set_ctcss_vfo_b_frames(radio: u8, tone_hz: f64) -> Vec<Vec<u8>> {
+    let tone = (tone_hz * 10.0).round() as u16;
+    vec![
+        frame(radio, 0x07, &[0x01]), // select VFO B
+        frame(radio, 0x1B, &[0x00, (tone >> 8) as u8, (tone & 0xFF) as u8]), // tone freq
+        frame(radio, 0x16, &[0x42]), // tone on
+        frame(radio, 0x07, &[0x00]), // select VFO A
+    ]
+}
 pub fn read_freq_frame(radio: u8) -> Vec<u8> {
     frame(radio, 0x03, &[])
 }

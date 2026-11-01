@@ -209,6 +209,22 @@ pub struct Yaesu {
 }
 
 impl Yaesu {
+    /// Set VFO B's frequency (Yaesu `FB`).
+    pub fn set_freq_vfo_b(&mut self, hz: f64) -> Vec<u8> {
+        let hz = hz.round().max(0.0) as u64;
+        format!("FB{hz:0width$};", width = self.width).into_bytes()
+    }
+
+    /// Yaesu CAT frames to switch split on (`FT3;`).
+    pub fn split_on_frames() -> Vec<Vec<u8>> {
+        vec![b"FT3;".to_vec()]
+    }
+
+    /// Yaesu CAT frames to switch split off (`FT2;`).
+    pub fn split_off_frames() -> Vec<Vec<u8>> {
+        vec![b"FT2;".to_vec()]
+    }
+
     pub fn new() -> Self {
         Yaesu {
             buf: String::new(),
@@ -431,6 +447,29 @@ impl Protocol for Yaesu {
     fn set_freq(&mut self, hz: f64) -> Vec<u8> {
         let hz = hz.round().max(0.0) as u64;
         format!("FA{hz:0width$};", width = self.width).into_bytes()
+    }
+
+    fn set_freq_vfo_b(&mut self, hz: f64) -> Vec<Vec<u8>> {
+        vec![self.set_freq_vfo_b(hz)]
+    }
+
+    fn set_mode_vfo_b(&mut self, mode_byte: u8) -> Vec<Vec<u8>> {
+        // Yaesu: no VFO select command, so mode is set on the current VFO.
+        // Best-effort: send MD0 on the current VFO.
+        vec![format!("MD0{};", mode_byte).into_bytes()]
+    }
+
+    fn set_ctcss_vfo_b(&mut self, _tone_hz: f64) -> Vec<Vec<u8>> {
+        // Yaesu CTCSS is model-specific; not implemented.
+        Vec::new()
+    }
+
+    fn split_on(&mut self) -> Vec<Vec<u8>> {
+        Yaesu::split_on_frames()
+    }
+
+    fn split_off(&mut self) -> Vec<Vec<u8>> {
+        Yaesu::split_off_frames()
     }
     fn set_mode(&mut self, m: Mode) -> Vec<u8> {
         format!("MD0{};", mode_digit(m)).into_bytes()

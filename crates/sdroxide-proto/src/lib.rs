@@ -2170,8 +2170,11 @@ use sdroxide_types::{
 /// whole, so the appended fields move their layout. `#[serde(default)]`, so a
 /// `radio.json` written before this loads unchanged — and is carried over
 /// unconfirmed. `PROTO_VERSION` 258 → 259, `VERSION_BYTE` 0x4E → 0x4F.
-pub const PROTO_VERSION: u16 = 259;
-const VERSION_BYTE: u8 = 0x4F;
+/// v260: **SAT lock CTCSS tone.** `SatLockConfig` gains `ctcss_hz: Option<f64>`
+/// last, so a CAT rig can set the tone on VFO B. `PROTO_VERSION` 259 -> 260,
+/// `VERSION_BYTE` 0x4F -> 0x50. A downstream (fork) change.
+pub const PROTO_VERSION: u16 = 260;
+const VERSION_BYTE: u8 = 0x50;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {
@@ -3414,7 +3417,7 @@ mod tests {
         // Byte 0 is `VERSION_BYTE`; byte 1 is the variant index (< 128 here).
         let (a, b) = (encode(&slide).unwrap()[1], encode(&level).unwrap()[1]);
         assert_eq!(b, a + 1, "AudioLevel must directly follow DabSlide");
-        assert_eq!((PROTO_VERSION, VERSION_BYTE), (259, 0x4F));
+        assert_eq!((PROTO_VERSION, VERSION_BYTE), (260, 0x50));
     }
 
     /// postcard is positional: a field inserted mid-struct shifts every byte
