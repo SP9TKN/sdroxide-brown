@@ -30,6 +30,9 @@ const QUEUE_BLOCKS: usize = 64;
 /// Without a new proof, a carrier proved digital stays digital this long. A station
 /// does not turn analog mid-over, but a fade stops the proofs for a second or two.
 const STICKY: usize = 4 * RATE_HZ as usize;
+/// ...but only once the carrier has been proved digital this long: a chance proof on an
+/// analog carrier keeps no more than the decoder's own second.
+const STICKY_AFTER: usize = 2 * RATE_HZ as usize;
 /// A carrier that begins on a frequency known to be digital waits this long for its
 /// first proof before it is taken for analog. The scanner joins calls in the middle,
 /// where a voice superframe carries its sync only every 360 ms.
@@ -223,7 +226,7 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
     let mut carrier_samples = 0usize;
     // Samples since this carrier last earned a proof point, or since it began.
     let mut quiet = 0usize;
-    // This carrier's time spent digital, and whether it was proved at all.
+    // This carrier's proved digital time, and whether it was proved at all.
     let mut digital_samples = 0usize;
     let mut proved_here = false;
     // Frequencies that carried a digital call lately, and whether this carrier
@@ -260,7 +263,7 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
         // Proved once, a carrier stays digital through a short starvation of the
         // checks; a carrier on a frequency known to be digital starts so, while its
         // first proof is awaited. The buzz played in every such gap before.
-        let hold = if proved_here {
+        let hold = if digital_samples >= STICKY_AFTER {
             STICKY
         } else if start_known {
             KNOWN_WAIT
@@ -269,9 +272,10 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
         };
         let digital = proved || (carrier && quiet < hold);
         let was = shared.digital.swap(digital, Ordering::Relaxed);
-        if digital && carrier {
+        // Only proved time counts: a chance proof held on by STICKY is not a call.
+        if proved && carrier {
             digital_samples += block.len();
-            if proved_here && digital_samples >= KNOWN_AFTER {
+            if digital_samples >= KNOWN_AFTER {
                 known.insert(freq, Instant::now());
             }
         }
@@ -315,7 +319,9 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
                 }
             }
         }
-        let label = digital.then(|| label_for(&st, &shown));
+        // Not before the proof: a known channel waiting for it would show whatever the
+        // decoder half-sees meanwhile.
+        let label = (digital && proved_here).then(|| label_for(&st, &shown));
         if label != shown {
             if let Some(text) = &label {
                 let mhz = shared.freq_hz.load(Ordering::Relaxed) as f64 / 1e6;
