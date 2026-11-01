@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::bus::TunerBus;
+use crate::bus::{BusResult, TunerBus};
 use crate::error::{Error, Result};
 use crate::tables::{
     self, FILT_HP_BW1, FILT_HP_BW2, GAINS_TENTH_DB, IF_LOW_PASS_BW, INIT_ARRAY, LNA_GAIN_STEPS,
@@ -95,12 +95,40 @@ pub enum GainSetting {
     Manual { total_db: f64 },
 }
 
+/// Tries per bus transfer. The RTL2832's bridge to the tuner refuses a transfer
+/// now and then (USB "endpoint stalled"), more often on a busy host, and the next
+/// attempt goes through.
+const BUS_TRIES: u64 = 3;
+
+fn with_retry<T>(mut op: impl FnMut() -> BusResult<T>) -> BusResult<T> {
+    let mut tries = 1;
+    loop {
+        match op() {
+            Ok(v) => {
+                if tries > 1 {
+                    tracing::info!("R82xx: bus transfer went through on try {tries}");
+                }
+                return Ok(v);
+            }
+            Err(e) if tries >= BUS_TRIES => return Err(e),
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(2 * tries));
+                tries += 1;
+            }
+        }
+    }
+}
+
 pub struct R82xx {
     chip: Chip,
     is_blog_v4: bool,
     /// Shadow of R5..R34. The part is write-only above R5, so this is the only
     /// way to do a read-modify-write.
     regs: [u8; NUM_REGS],
+    /// Registers whose last write never went through, so the part may hold
+    /// something other than the shadow. They go out on the next write, whatever
+    /// the value.
+    unsure: [bool; NUM_REGS],
     /// Current intermediate frequency, moved by [`R82xx::set_bandwidth`].
     int_freq: f64,
     has_lock: bool,
@@ -122,6 +150,7 @@ impl R82xx {
             chip,
             is_blog_v4,
             regs: [0; NUM_REGS],
+            unsure: [false; NUM_REGS],
             int_freq: DEFAULT_IF_HZ,
             has_lock: false,
             xtal: apply_ppm(Self::reference_xtal_hz(chip, is_blog_v4), ppm),
@@ -174,21 +203,30 @@ impl R82xx {
     /// retune path runs on the streaming thread, and every I2C byte skipped is
     /// bulk-transfer time not lost.
     fn write(&mut self, bus: &dyn TunerBus, reg: u8, val: &[u8]) -> Result<()> {
-        if let Some(i) = Self::shadow_index(reg) {
-            if i + val.len() <= NUM_REGS && self.regs[i..i + val.len()] == *val {
+        let at = Self::shadow_index(reg).map(|i| (i, val.len().min(NUM_REGS - i)));
+        if let Some((i, n)) = at {
+            if n == val.len() && self.regs[i..i + n] == *val && !self.unsure[i..i + n].contains(&true)
+            {
                 return Ok(());
             }
         }
-        // Store first: a failed transfer leaves the part in an unknown state
-        // either way, and the next open re-initialises from scratch.
-        if let Some(i) = Self::shadow_index(reg) {
-            let n = val.len().min(NUM_REGS - i);
+        // Store first: the shadow is what was meant, and a read-modify-write has
+        // to build on that. Whether the part has it is `unsure`'s business.
+        if let Some((i, n)) = at {
             self.regs[i..i + n].copy_from_slice(&val[..n]);
         }
 
         // Chunking is the bus's business: the limit that forces it belongs to
         // whatever is carrying the bytes, not to the tuner.
-        Ok(bus.write_regs(self.chip.i2c_addr(), reg, val)?)
+        let sent = with_retry(|| bus.write_regs(self.chip.i2c_addr(), reg, val));
+        // A write that never went through must not be skipped next time just
+        // because the shadow already says so. It used to be, and one refused
+        // transfer kept the tuner off its settings, and the band noisy, until the
+        // dongle was reopened.
+        if let Some((i, n)) = at {
+            self.unsure[i..i + n].fill(sent.is_err());
+        }
+        Ok(sent?)
     }
 
     fn write_reg(&mut self, bus: &dyn TunerBus, reg: u8, val: u8) -> Result<()> {
@@ -211,7 +249,7 @@ impl R82xx {
     /// here rather than in the bus.
     fn read(&self, bus: &dyn TunerBus, len: u16) -> Result<Vec<u8>> {
         let mut raw = vec![0u8; len as usize];
-        bus.read_regs(self.chip.i2c_addr(), 0, &mut raw)?;
+        with_retry(|| bus.read_regs(self.chip.i2c_addr(), 0, &mut raw))?;
         Ok(raw.into_iter().map(tables::bitrev).collect())
     }
 
@@ -742,6 +780,66 @@ mod tests {
 74 10 64 bb 80 31 4f f6 c8
 74 1a 2a
 74 05 63";
+
+    /// The healthy bus, refusing its next `fails` transfers the way a stalled
+    /// control endpoint does.
+    struct Flaky {
+        inner: MockBus,
+        fails: std::cell::Cell<u32>,
+    }
+
+    impl Flaky {
+        fn refusing(fails: u32) -> Flaky {
+            Flaky { inner: MockBus::healthy(), fails: std::cell::Cell::new(fails) }
+        }
+
+        fn refused(&self) -> bool {
+            let left = self.fails.get();
+            self.fails.set(left.saturating_sub(1));
+            left > 0
+        }
+    }
+
+    impl TunerBus for Flaky {
+        fn write_regs(&self, dev_addr: u8, reg: u8, data: &[u8]) -> BusResult<()> {
+            if self.refused() {
+                return Err(crate::bus::BusError::new("write", "endpoint stalled"));
+            }
+            self.inner.write_regs(dev_addr, reg, data)
+        }
+
+        fn read_regs(&self, dev_addr: u8, reg: u8, out: &mut [u8]) -> BusResult<()> {
+            if self.refused() {
+                return Err(crate::bus::BusError::new("read setup", "endpoint stalled"));
+            }
+            self.inner.read_regs(dev_addr, reg, out)
+        }
+    }
+
+    #[test]
+    fn a_refused_transfer_is_tried_again() {
+        let bus = Flaky::refusing(BUS_TRIES as u32 - 1);
+        let mut t = R82xx::new(Chip::R828D, false, 0);
+        t.init(&bus).expect("init");
+        t.set_bandwidth(&bus, 8_000_000.0).expect("bandwidth");
+        t.set_freq(&bus, 145_000_000.0).expect("freq");
+        assert_eq!(bus.inner.trace().join("\n"), R828D_145MHZ_TRACE);
+    }
+
+    /// The fault behind a 2 m band that went noisy until the dongle was
+    /// reopened: the shadow took the value, the tuner did not, and the next
+    /// write of the same value was skipped as already done.
+    #[test]
+    fn a_write_that_never_went_through_is_sent_again() {
+        let bus = Flaky::refusing(BUS_TRIES as u32);
+        let mut t = R82xx::new(Chip::R828D, false, 0);
+        assert!(t.write_reg(&bus, 0x0c, 0xf0).is_err());
+        t.write_reg(&bus, 0x0c, 0xf0).expect("the second write");
+        assert_eq!(bus.inner.trace(), ["74 0c f0"]);
+        // ...and once it has gone through, the shadow may skip it again.
+        t.write_reg(&bus, 0x0c, 0xf0).expect("the third write");
+        assert_eq!(bus.inner.trace().len(), 1);
+    }
 
     #[test]
     fn the_r828d_bring_up_writes_exactly_what_it_always_has() {
