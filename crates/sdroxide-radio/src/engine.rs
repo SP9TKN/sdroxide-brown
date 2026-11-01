@@ -1468,6 +1468,10 @@ struct Scan {
     mem_slice: usize,
 }
 
+/// How far an FM channel's analog audio runs behind the air. DMR's data bursts prove
+/// themselves in about 120 ms, plus the decoder's own queue.
+const ANALOG_HOLD_S: f64 = 0.2;
+
 /// How long after a busy reading the scan looks again before it stops. Long
 /// enough for a retune transient to fall away; a free channel never pays it.
 const SCAN_CONFIRM: Duration = Duration::from_millis(250);
@@ -3651,6 +3655,8 @@ struct Engine {
     voice_play: Vec<f32>,
     /// Digital voice on an FM channel, recognised and switched to by itself.
     dsd: crate::dsd_link::DsdLink,
+    /// The analog audio of an FM channel, on its way past the decoder's verdict.
+    analog_delay: crate::dsd_switch::AnalogDelay,
     /// The main chain's audio for this block, copied out so the borrow of the
     /// chain ends before a digital-voice mode gets the chance to replace it.
     main_play: Vec<f32>,
@@ -5195,6 +5201,7 @@ fn engine_thread(
         voice_buf: Vec::new(),
         voice_play: Vec::new(),
         dsd: crate::dsd_link::DsdLink::new(engine_cfg.store.dir().ok()),
+        analog_delay: Default::default(),
         main_play: Vec::new(),
         main_play_r: Vec::new(),
         // Two minutes of the speaker's audio. Sized from the output rate, which
@@ -6587,6 +6594,11 @@ impl Engine {
                 self.main_play_r.fill(0.0);
                 self.main_play_rec.fill(0.0);
                 self.main_play_r_rec.fill(0.0);
+            } else if self.state.rx[0].mode == Mode::Nfm && self.dsd.decoding() {
+                let delay = (ANALOG_HOLD_S * out_rate).round() as usize;
+                self.analog_delay.process(&mut self.main_play, delay);
+            } else {
+                self.analog_delay.clear();
             }
         }
 
@@ -7235,6 +7247,7 @@ impl Engine {
         if !self.dsd.digital() {
             return false;
         }
+        self.analog_delay.clear();
         let at_decoder = (block as f64 * sdroxide_dsd::RATE_HZ as f64 / out_rate).round() as usize;
         self.voice_buf.clear();
         self.dsd.take_audio(at_decoder, &mut self.voice_buf);
