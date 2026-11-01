@@ -179,6 +179,7 @@ fn long_name(short: &str) -> Option<&'static str> {
         "u" => "get_func",
         "U" => "set_func",
         "G" => "vfo_op",
+        "g" => "scan",
         "E" => "set_mem",
         "e" => "get_mem",
         "_" => "get_info",
@@ -496,6 +497,8 @@ fn dispatch(
                 "NR" => st.noise_reduction,
                 "ANF" => st.auto_notch,
                 "MUTE" => st.muted,
+                // Not a Hamlib function: whether the radio's own scanner runs.
+                "SCAN" => st.scanning,
                 "" => return out.finish(EINVAL, true),
                 _ => return out.finish(ENAVAIL, true),
             };
@@ -519,6 +522,7 @@ fn dispatch(
                 }),
                 "ANF" => cmds.push(Command::SetAutoNotch { rx, on }),
                 "MUTE" => cmds.push(Command::SetMute { rx, muted: on }),
+                "SCAN" => cmds.push(Command::SetScanning(on)),
                 "" => return out.finish(EINVAL, false),
                 _ => return out.finish(ENAVAIL, false),
             }
@@ -545,6 +549,22 @@ fn dispatch(
                     // Outside the ham bands there is no "next band" to go to.
                     None => return out.finish(ERJCTED, false),
                 },
+                "" => return out.finish(EINVAL, false),
+                _ => return out.finish(ENAVAIL, false),
+            }
+            out.finish(OK, false)
+        }
+
+        // ── Scanning ─────────────────────────────────────────────────────────
+        // Hamlib's `scan`: `g MEM 0` starts the radio's own scanner on whatever it
+        // is set to scan, `g STOP 0` stops it. `g NEXT 0` is ours: leave the channel
+        // the scan is holding on and carry on. There is deliberately no way to skip a
+        // channel for good from here.
+        "scan" => {
+            match args.first().map(|s| s.to_ascii_uppercase()).unwrap_or_default().as_str() {
+                "STOP" => cmds.push(Command::SetScanning(false)),
+                "MEM" | "VFO" | "SLCT" | "PROG" => cmds.push(Command::SetScanning(true)),
+                "NEXT" => cmds.push(Command::ScanNext),
                 "" => return out.finish(EINVAL, false),
                 _ => return out.finish(ENAVAIL, false),
             }
@@ -1009,6 +1029,18 @@ mod tests {
         assert_eq!(run_with("u NB", &s, &cfg).0, "1\n");
         assert_eq!(run_with("L RFPOWER 0.8", &s, &cfg).1, vec![Command::SetTxDrive(0.8)]);
         assert_eq!(run_with("U NB 0", &s, &cfg).1, vec![Command::SetNoiseBlanker(false)]);
+    }
+
+    #[test]
+    fn the_scanner_starts_stops_and_moves_on_without_the_gui() {
+        assert_eq!(run("g MEM 0").1, vec![Command::SetScanning(true)]);
+        assert_eq!(run("g STOP 0").1, vec![Command::SetScanning(false)]);
+        assert_eq!(run("g NEXT 0").1, vec![Command::ScanNext]);
+        assert_eq!(run("g SKIP 0").0, "RPRT -11\n", "never a permanent skip from here");
+        assert_eq!(run("U SCAN 1").1, vec![Command::SetScanning(true)]);
+        let s = RigState { scanning: true, ..st() };
+        assert_eq!(run_with("u SCAN", &s, &RigctldConfig::default()).0, "1\n");
+        assert_eq!(run("u SCAN").0, "0\n");
     }
 
     #[test]

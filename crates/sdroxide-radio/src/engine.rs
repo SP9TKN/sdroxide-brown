@@ -14113,6 +14113,7 @@ impl Engine {
             drive: self.state.tx.drive,
             volume: rx.volume,
             squelch_db: rx.squelch_db,
+            scanning: self.state.scan.running,
             mic_gain: self.state.tx.mic_gain,
             band: self.state.band,
             muted: rx.muted,
