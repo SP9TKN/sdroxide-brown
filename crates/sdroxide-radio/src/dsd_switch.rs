@@ -10,6 +10,29 @@ const PREFILL: usize = RATE * 120 / 1000;
 /// More than this behind means the clocks have parted company; the oldest goes.
 const MAX_QUEUED: usize = RATE;
 
+/// Holds an FM channel's analog audio back for as long as proving a digital signal takes,
+/// so that the proof arrives before the buzz does. Nothing is ever lost from plain FM: it
+/// only comes a moment later.
+#[derive(Debug, Default)]
+pub(crate) struct AnalogDelay {
+    line: VecDeque<f32>,
+}
+
+impl AnalogDelay {
+    /// Replace `block` with what went in `delay` samples ago, silence until there is some.
+    pub(crate) fn process(&mut self, block: &mut [f32], delay: usize) {
+        for s in block {
+            self.line.push_back(*s);
+            *s = if self.line.len() > delay { self.line.pop_front().unwrap_or(0.0) } else { 0.0 };
+        }
+    }
+
+    /// The signal proved digital: what is still held back is its buzz, and it goes unheard.
+    pub(crate) fn clear(&mut self) {
+        self.line.clear();
+    }
+}
+
 /// Decoded speech on its way to the speaker, one queue per voice channel.
 #[derive(Debug, Default)]
 pub(crate) struct VoiceFifo {
@@ -60,6 +83,28 @@ impl VoiceFifo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analog_comes_late_and_whole() {
+        let mut d = AnalogDelay::default();
+        let mut a = [1.0, 2.0, 3.0];
+        d.process(&mut a, 2);
+        assert_eq!(a, [0.0, 0.0, 1.0]);
+        let mut b = [4.0, 5.0];
+        d.process(&mut b, 2);
+        assert_eq!(b, [2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_proved_signal_drops_what_was_held() {
+        let mut d = AnalogDelay::default();
+        let mut buzz = [9.0; 4];
+        d.process(&mut buzz, 4);
+        d.clear();
+        let mut next = [1.0; 4];
+        d.process(&mut next, 4);
+        assert_eq!(next, [0.0; 4]);
+    }
 
     #[test]
     fn output_is_silent_until_prefilled_and_always_the_length_asked() {

@@ -172,6 +172,11 @@ impl DsdLink {
         }
     }
 
+    /// Whether a decoder is there to make the analog audio worth holding back for.
+    pub(crate) fn decoding(&self) -> bool {
+        self.enabled && cfg!(feature = "dsd-native")
+    }
+
     /// Whether the channel is digital right now, so the analog audio should make way.
     pub(crate) fn digital(&self) -> bool {
         self.enabled && self.shared.digital.load(Ordering::Relaxed)
