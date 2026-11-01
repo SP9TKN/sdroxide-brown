@@ -14,14 +14,18 @@
 const TARGET_RMS: f32 = 0.1;
 /// Quieter than this (before the knob) is a pause, not speech: the gain holds.
 const PAUSE_RMS: f32 = 0.004;
-/// At most +18 dB: a station further down than that is mostly noise.
-const MAX_GAIN: f32 = 8.0;
-/// At most -12 dB.
-const MIN_GAIN: f32 = 0.25;
+/// How much of an over's distance from the target is made up. All of it made
+/// every over equally loud and dragged a quiet one's noise up with it, which
+/// the operator heard as far too much.
+const CORRECTION: f32 = 0.6;
+/// At most +12 dB: a station further down than that is mostly noise.
+const MAX_GAIN: f32 = 4.0;
+/// At most -9 dB.
+const MIN_GAIN: f32 = 0.35;
 /// How fast the measured level follows a louder block...
-const ATTACK_S: f32 = 0.05;
+const ATTACK_S: f32 = 0.2;
 /// ...and a quieter one.
-const RELEASE_S: f32 = 1.5;
+const RELEASE_S: f32 = 3.0;
 /// A pause this long ends the over; the next one is measured afresh.
 const OVER_GAP_S: f32 = 1.0;
 /// Overs shorter than this are not reported.
@@ -96,7 +100,7 @@ impl SpeechLeveler {
                 }
             });
         }
-        let want = self.level.map_or(1.0, |l| (TARGET_RMS / l).clamp(MIN_GAIN, MAX_GAIN));
+        let want = self.level.map_or(1.0, gain_for);
         // Never past the ceiling: the block's own peak caps its gain.
         let peak = left.iter().chain(right.iter()).fold(0.0f32, |m, s| m.max(s.abs()));
         let cap = if peak > 0.0 { CEILING / peak } else { MAX_GAIN };
@@ -120,13 +124,17 @@ impl SpeechLeveler {
         let level = self.level.take()?;
         let seconds = self.over_s;
         self.over_s = 0.0;
-        let gain = (TARGET_RMS / level).clamp(MIN_GAIN, MAX_GAIN);
         (seconds >= REPORT_MIN_S).then(|| Over {
             level_db: 20.0 * level.log10(),
-            gain_db: 20.0 * gain.log10(),
+            gain_db: 20.0 * gain_for(level).log10(),
             seconds,
         })
     }
+}
+
+/// The gain an over at `level` (RMS before the knob) is given.
+fn gain_for(level: f32) -> f32 {
+    (TARGET_RMS / level).powf(CORRECTION).clamp(MIN_GAIN, MAX_GAIN)
 }
 
 #[cfg(test)]
@@ -155,11 +163,13 @@ mod tests {
     }
 
     #[test]
-    fn quiet_and_loud_stations_come_out_alike() {
-        let quiet = run(&mut SpeechLeveler::new(), 0.02, 1.0, 100);
-        let loud = run(&mut SpeechLeveler::new(), 0.5, 1.0, 100);
-        assert!((20.0 * (quiet / loud).log10()).abs() < 1.0, "{quiet} against {loud}");
-        assert!((quiet - TARGET_RMS).abs() < 0.01, "{quiet}");
+    fn quiet_and_loud_stations_come_closer() {
+        let (quiet_in, loud_in) = (0.02, 0.5);
+        let quiet = run(&mut SpeechLeveler::new(), quiet_in, 1.0, 100);
+        let loud = run(&mut SpeechLeveler::new(), loud_in, 1.0, 100);
+        let before = 20.0 * (loud_in / quiet_in).log10();
+        let after = 20.0 * (loud / quiet).log10();
+        assert!((after - before * (1.0 - CORRECTION)).abs() < 1.0, "{before} dB became {after} dB");
     }
 
     #[test]
@@ -182,7 +192,7 @@ mod tests {
             assert!(z.iter().all(|s| *s == 0.0));
         }
         let over = ended.expect("a pause of a second ends the over");
-        assert!(over.gain_db > 10.0, "{over:?}");
+        assert!(over.gain_db > 6.0, "{over:?}");
         assert!((over.seconds - 2.0).abs() < 0.05, "{over:?}");
     }
 
