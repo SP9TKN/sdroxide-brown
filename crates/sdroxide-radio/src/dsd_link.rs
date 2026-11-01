@@ -203,18 +203,31 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
     // Speech decoded before the signal is proved digital, so the proof costs no words.
     let (mut held_a, mut held_b) = (Vec::new(), Vec::new());
     let mut shown: Option<String> = None;
+    // How long the carrier had been on, for the two ways a digital signal's buzz
+    // gets past the analog hold: proved later than the hold lasts, or the proof
+    // lost with the carrier still there.
+    let mut carrier_samples = 0usize;
     while let Ok(block) = rx.recv() {
         if shared.forget.swap(false, Ordering::Relaxed) {
             presence = Presence::default();
             held_a.clear();
             held_b.clear();
+            carrier_samples = 0;
         }
+        let carrier = block.iter().any(|s| *s != 0);
+        carrier_samples = if carrier { carrier_samples + block.len() } else { 0 };
         a.clear();
         b.clear();
         let done = decoder.push(&block, &mut a, &mut b);
         let st = decoder.status();
         let digital = presence.update(block.len(), done.proofs);
         let was = shared.digital.swap(digital, Ordering::Relaxed);
+        if digital != was && (digital || carrier) {
+            let mhz = shared.freq_hz.load(Ordering::Relaxed) as f64 / 1e6;
+            let ms = carrier_samples * 1000 / RATE_HZ as usize;
+            let what = if digital { "proved" } else { "proof lost, carrier still on," };
+            log_line(&dir, &format!("{mhz:.4} {what} {ms} ms into the carrier"));
+        }
         if digital {
             if let Ok(mut f) = shared.fifo.lock() {
                 f.push(&held_a, &held_b);

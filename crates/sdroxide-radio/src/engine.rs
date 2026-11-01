@@ -3673,6 +3673,8 @@ struct Engine {
     /// (`sdroxide_dsp::loudness_curve`), and the curve it was last tuned to.
     rx_loud: ParametricEq,
     rx_loud_cfg: sdroxide_types::TxEqState,
+    /// One loudness for every correspondent; see `leveler`.
+    rx_leveler: crate::leveler::SpeechLeveler,
     /// Right channel of the main chain, non-empty only while WFM stereo is
     /// decoding and the sub receiver is off — or while the binaural widener
     /// below is placing the passband across the two ears.
@@ -4487,6 +4489,9 @@ fn engine_thread(
     mut spec_in: triple_buffer::Input<SpectrumFrame>,
     mut wide_in: triple_buffer::Input<SpectrumFrame>,
 ) {
+    // Names the radio on every line this thread logs, so the warnings of two
+    // receivers can be told apart.
+    let _radio = tracing::info_span!("radio", id = engine_cfg.store.radio_id()).entered();
     // Answered by the source rather than assembled with the rest of the
     // capabilities, so every backend reports it without having to remember to:
     // it is the trait's own answer, passed on.
@@ -5212,6 +5217,7 @@ fn engine_thread(
         rx_eq_cfg: sdroxide_types::TxEqState::default(),
         rx_loud: ParametricEq::new(),
         rx_loud_cfg: sdroxide_types::TxEqState::default(),
+        rx_leveler: crate::leveler::SpeechLeveler::new(),
         binaural: None,
         bin_left: Vec::new(),
         speech_duck: 1.0,
@@ -5509,7 +5515,10 @@ fn engine_thread(
     // The commands waiting at the top of a tick, kept between iterations so the
     // batch costs no allocation. See [`collapse_superseded`].
     let mut batch: Vec<Command> = Vec::new();
+    // Which part of a pass held it up, when one falls behind. See `stall`.
+    let mut stall = crate::stall::StallWatch::new();
     loop {
+        stall.tick();
         batch.clear();
         loop {
             match cmd_rx.try_recv() {
@@ -5538,8 +5547,12 @@ fn engine_thread(
         }
         collapse_superseded(&mut batch);
         for cmd in batch.drain(..) {
+            let label = crate::stall::StallWatch::label(&cmd);
+            let started = Instant::now();
             engine.apply(cmd);
+            stall.command(label, started.elapsed());
         }
+        stall.mark("commands");
 
         // Frontend device swaps: audio (rebuilt cpal ring endpoints) and radio
         // interface (rebuild the IQ source from the persisted config).
@@ -5551,6 +5564,7 @@ fn engine_thread(
                 EngineSwap::ReloadSharedStores => engine.reload_shared_stores(),
             }
         }
+        stall.mark("device swaps");
 
         // Catch up with shared-store writes by any other engine in the process
         // (an atomic load per tick; reloads only when the generation moved).
@@ -5580,6 +5594,7 @@ fn engine_thread(
         // answers once its control link has been open a round trip.
         engine.refresh_antennas();
         engine.refresh_rx_antenna();
+        stall.mark("control");
 
         // Drive the FT8/FT4 slot machine (runs in both RX and TX). Returns
         // owned actions to avoid borrowing `engine.digi` and `engine` at once.
@@ -5593,9 +5608,13 @@ fn engine_thread(
         engine.poll_dab();
         engine.poll_qo100();
         engine.poll_hfdl();
+        stall.mark("decoders");
         engine.poll_scanner();
+        stall.mark("scanner");
         engine.poll_tci_server();
+        stall.mark("tci");
         engine.poll_rigctld();
+        stall.mark("rigctld");
         engine.poll_band_change();
         engine.wsjtx_heartbeat();
         engine.poll_spots();
@@ -5611,6 +5630,7 @@ fn engine_thread(
         // front-end is only a stand-in — no trip through Settings.
         engine.poll_reconnect();
         engine.poll_playback();
+        stall.mark("other polls");
 
         if engine.tx_active {
             // Blocking TX write paces this loop at ~10 ms per block.
@@ -5657,7 +5677,10 @@ fn engine_thread(
                 }
             }
         } else {
-            match engine.source.read(&mut buf) {
+            let got = engine.source.read(&mut buf);
+            // Waiting for samples is not work.
+            stall.idle();
+            match got {
                 Ok(0) => continue, // timeout
                 Ok(n) if engine.audio_mode => {
                     if engine.swap_iq {
@@ -5670,6 +5693,7 @@ fn engine_thread(
                     engine.last_block = n as u64;
                     engine.adc.observe(&buf[..n]);
                     engine.run_audio_mode(&buf[..n]);
+                    stall.mark("dsp");
                 }
                 Ok(n) => {
                     if engine.swap_iq {
@@ -5694,6 +5718,7 @@ fn engine_thread(
                     }
                     let iq = decimate(engine.decim.as_mut(), &buf[..n], &mut dbuf);
                     engine.process_block(iq, pool.as_ref());
+                    stall.mark("dsp");
                 }
                 Err(e) => {
                     let _ = engine.event_tx.send(RadioEvent::ConnectionLost(e.to_string()));
@@ -5761,6 +5786,7 @@ fn engine_thread(
                 lane_frames += 1;
             }
         }
+        stall.mark("spectrum");
         // Once a second, and only where somebody asked for it: this is the
         // measurement that tells a starved front end from a lane that is
         // simply running at its own rate.
@@ -6624,6 +6650,27 @@ impl Engine {
             &mut self.main_play_r,
         );
 
+        // One loudness for every correspondent, in the speech modes. Analog and
+        // decoded voice are both in `main_play` by now, already scaled by the AF
+        // knob, and the leveler is told the knob so that it keeps its meaning.
+        let rx0 = &self.state.rx[0];
+        let speech = matches!(rx0.mode, Mode::Nfm | Mode::Am | Mode::Sam | Mode::Usb | Mode::Lsb);
+        if sdroxide_config::rx_leveler() && speech && !unscaled_preview {
+            let knob = if rx0.muted { 0.0 } else { rx0.volume * rx0.volume };
+            if let Some(over) = self.rx_leveler.process(
+                &mut self.main_play,
+                &mut self.main_play_r,
+                knob,
+                self.audio_out_rate,
+            ) {
+                info!(
+                    "voice leveler: {:.1} s over at {:.1} dBFS, given {:+.1} dB",
+                    over.seconds, over.level_db, over.gain_db
+                );
+            }
+        } else {
+            self.rx_leveler.reset();
+        }
         // Both taps come out of one borrow: `run`'s own return would keep the
         // chain mutably borrowed, leaving no way to ask for the recorder tap
         // as well.

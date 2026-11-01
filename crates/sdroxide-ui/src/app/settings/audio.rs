@@ -166,6 +166,8 @@ impl SdroxideApp {
         // After the sound-card rows, and outside them: it is about this radio's
         // received audio and not about a card.
         self.stream_audio_out(ui, radio_edit);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.voice_leveler(ui);
         self.recordings(ui, recordings_choose, recordings_reset);
     }
 
@@ -292,6 +294,20 @@ impl SdroxideApp {
             ui,
             &tr!("settings-audio-send-to-note"),
         );
+    }
+
+    /// One loudness for every correspondent, analog and decoded alike. A
+    /// station setting rather than a radio's: it applies to every receiver.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn voice_leveler(&self, ui: &mut egui::Ui) {
+        section(ui, &tr!("settings-audio-leveler"), &tr!("settings-audio-leveler-why"));
+        let mut on = sdroxide_config::rx_leveler();
+        if ui.checkbox(&mut on, tr!("settings-audio-leveler-on")).changed() {
+            sdroxide_config::set_rx_leveler(on);
+            if let Err(e) = sdroxide_config::save_rx_leveler(on) {
+                eprintln!("failed to save the leveler setting: {e}");
+            }
+        }
     }
 
     /// This radio's sound card: what comes in from the rig, what goes out to it.

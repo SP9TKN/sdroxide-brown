@@ -66,6 +66,10 @@ pub(crate) fn spawn(cfg: &RtlSdrConfig, center_hz: f64) -> Result<RtlSdrHandle> 
     let join = std::thread::Builder::new()
         .name("sdroxide-rtlsdr".into())
         .spawn(move || {
+            // Names the dongle on every line this thread logs.
+            let _dongle =
+                tracing::info_span!("rtl", serial = cfg.serial.as_deref().unwrap_or("first"))
+                    .entered();
             run(cfg, center_hz, ctrl_rx, rx_prod, Arc::clone(&thread_shared), ready_tx);
             thread_shared.alive.store(false, Ordering::Relaxed);
         })

@@ -5425,6 +5425,9 @@ settings-audio-channels-hint = Which speaker channel(s) the received audio reach
 
 settings-audio-microphone-note = The microphone is what carries your voice out when the rig is keyed by sound (MCW) or by VOX. If your rig keys itself from CAT instead, the microphone is not used for transmit at all and this row changes nothing.
 
+settings-audio-leveler = Level the voices
+settings-audio-leveler-why = Brings every correspondent to the same loudness, analog and decoded digital voice alike, so a weak station is not lost and a loud one does not blast. Speech modes only (FM, AM, SSB); the volume knob still sets how loud that is.
+settings-audio-leveler-on = Same loudness for every station
 settings-audio-stream-out = Stream the audio out
 
 settings-audio-stream-out-why = Send what this radio receives to another program over the network — a decoder, a recorder, a second machine — without going through a sound card.

@@ -257,6 +257,9 @@ pub struct Settings {
     /// travels to remote clients in the [`sdroxide_types::StationConfig`]
     /// bundle. Off by default.
     pub cb_tx_allowed: bool,
+    /// Bring every correspondent to one loudness (Settings, Audio). On by
+    /// default: a scanner hears stations far apart in level.
+    pub rx_leveler: bool,
     /// Where audio recordings and raw I/Q captures are written, or `None` for
     /// the default (the user's music folder, `<Music>/sdroxide`, or the config
     /// directory's `recordings` when the platform has no music folder).
@@ -320,6 +323,7 @@ impl Default for Settings {
             region: sdroxide_types::Region::default(),
             cb_plan: sdroxide_types::CbPlan::default(),
             cb_tx_allowed: false,
+            rx_leveler: true,
             recordings_dir: None,
             ui: sdroxide_types::UiSettings::default(),
             remote_access: sdroxide_types::RemoteAccess::default(),
@@ -366,6 +370,26 @@ pub fn load_cb_tx_allowed() -> bool {
 pub fn save_cb_tx_allowed(allowed: bool) -> Result<(), ConfigError> {
     let mut s = Settings::load();
     s.cb_tx_allowed = allowed;
+    s.save()
+}
+
+static RX_LEVELER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether received speech is levelled. Every engine reads it each block.
+pub fn rx_leveler() -> bool {
+    RX_LEVELER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Adopt the leveler setting: at startup from the file, and from the Audio tab.
+pub fn set_rx_leveler(on: bool) {
+    RX_LEVELER.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Persist the leveler setting, preserving every other one. Like
+/// [`save_cb_plan`], it does not apply it.
+pub fn save_rx_leveler(on: bool) -> Result<(), ConfigError> {
+    let mut s = Settings::load();
+    s.rx_leveler = on;
     s.save()
 }
 
