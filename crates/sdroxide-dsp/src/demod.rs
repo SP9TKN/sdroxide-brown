@@ -28,6 +28,23 @@ pub trait Demodulator: Send {
     /// Post-filter, pre-AGC signal power (dBFS) for the S-meter.
     fn power_dbfs(&self) -> f32;
 
+    /// The post-filter samples behind the last [`Self::process`] call, one per
+    /// audio sample it appended, from a demod whose signal keeps a carrier up for
+    /// the whole of a transmission. `None` (the default) everywhere else: SSB goes
+    /// quiet between words, and a quick look at its power could not tell that from
+    /// the end of an over.
+    fn carrier_samples(&self) -> Option<&[Complex32]> {
+        None
+    }
+
+    /// The FM discriminator's output behind the last [`Self::process`] call, with
+    /// nothing taken out of it, from the demod that has one to give. What a digital
+    /// voice decoder needs: its symbols lean on the very low and very high ends the
+    /// listener's filters remove.
+    fn raw_discriminator(&self) -> Option<&[f32]> {
+        None
+    }
+
     /// Append the stereo *difference* (L−R)/2 matching one-for-one the samples
     /// the last [`Self::process`] call appended, and report whether this demod
     /// produced any. `false` (the default) means mono: `out` is untouched and
@@ -567,6 +584,10 @@ impl Demodulator for AmDemod {
         out.extend(self.filtered.iter().map(|z| self.dc.run(z.norm())));
     }
 
+    fn carrier_samples(&self) -> Option<&[Complex32]> {
+        Some(&self.filtered)
+    }
+
     fn set_filter(&mut self, lo: f32, hi: f32) {
         self.fir.set_taps(bandpass_taps(PASSBAND_TAPS, lo as f64, hi as f64, self.rate));
     }
@@ -629,6 +650,10 @@ impl Demodulator for SamDemod {
             self.phase %= std::f64::consts::TAU;
             out.push(self.dc.run(v.re));
         }
+    }
+
+    fn carrier_samples(&self) -> Option<&[Complex32]> {
+        Some(&self.filtered)
     }
 
     fn set_filter(&mut self, lo: f32, hi: f32) {
@@ -894,6 +919,10 @@ impl Demodulator for FmDemod {
         self.lpf.process(&self.listen, out);
     }
 
+    fn carrier_samples(&self) -> Option<&[Complex32]> {
+        Some(&self.filtered)
+    }
+
     fn set_filter(&mut self, lo: f32, hi: f32) {
         self.fir.set_taps(bandpass_taps(PASSBAND_TAPS, lo as f64, hi as f64, self.rate));
     }
@@ -908,6 +937,10 @@ impl Demodulator for FmDemod {
 
     fn sub_tone(&self) -> Option<SubTone> {
         self.sub_tone.detected()
+    }
+
+    fn raw_discriminator(&self) -> Option<&[f32]> {
+        Some(&self.disc)
     }
 }
 

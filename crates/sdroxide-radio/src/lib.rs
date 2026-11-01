@@ -7,6 +7,8 @@ pub mod audio_wav;
 #[cfg(feature = "soapy")]
 mod device;
 pub mod engine;
+mod dsd_link;
+mod dsd_switch;
 mod error;
 mod image_store;
 pub mod iq_wav;
@@ -14,6 +16,7 @@ pub mod playback;
 mod recorder;
 pub mod scanner;
 mod source;
+mod tail_gate;
 mod tr_switch;
 mod tx_gate;
 mod voice;

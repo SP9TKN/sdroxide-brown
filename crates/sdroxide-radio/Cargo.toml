@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [features]
+dsd-native = ["sdroxide-dsd/native"]
 # SoapySDR is optional so a CAT-only build needs no libSoapySDR installed.
 default = ["soapy", "rtl433"]
 soapy = ["dep:soapysdr"]
@@ -14,6 +15,9 @@ rtl433 = ["sdroxide-ism/rtl433"]
 [dependencies]
 sdroxide-types.workspace = true
 sdroxide-dsp.workspace = true
+# Digital voice. The decoder itself is `dsd-native`; without it the plumbing is all there
+# and nothing is ever recognised.
+sdroxide-dsd = { path = "../sdroxide-dsd", default-features = false }
 # DRM reception. Links a vendored C++ receiver, so it is native-only — which
 # this crate already is.
 sdroxide-drm.workspace = true

@@ -179,6 +179,8 @@ fn long_name(short: &str) -> Option<&'static str> {
         "u" => "get_func",
         "U" => "set_func",
         "G" => "vfo_op",
+        "E" => "set_mem",
+        "e" => "get_mem",
         "_" => "get_info",
         "1" => "dump_caps",
         "2" => "power2mW",
@@ -324,6 +326,19 @@ fn dispatch(
         "set_freq" => match num(0) {
             Some(hz) if hz >= 0.0 => {
                 cmds.push(Command::SetVfo { vfo, hz });
+                out.finish(OK, false)
+            }
+            _ => out.finish(EINVAL, false),
+        },
+
+        // ── Memory ───────────────────────────────────────────────────────────
+        "get_mem" => {
+            out.value("Memory", st.active_memory.map_or(-1, i64::from));
+            out.finish(OK, true)
+        }
+        "set_mem" => match int(0) {
+            Some(id) if id > 0 => {
+                cmds.push(Command::RecallMemory(id as u32));
                 out.finish(OK, false)
             }
             _ => out.finish(EINVAL, false),
@@ -771,6 +786,18 @@ mod tests {
             tx_ranges: vec![(1_800_000.0, 2_000_000.0)],
             ..RigState::default()
         }
+    }
+
+    #[test]
+    fn memories_go_by_number() {
+        let (out, cmds) = run("E 12");
+        assert_eq!(out, "RPRT 0\n");
+        assert!(matches!(cmds[..], [Command::RecallMemory(12)]));
+        assert!(run("E 0").1.is_empty());
+        assert!(run("E").1.is_empty());
+        assert_eq!(run("e").0, "-1\n");
+        let s = RigState { active_memory: Some(7), ..st() };
+        assert_eq!(run_with("e", &s, &RigctldConfig::default()).0, "7\n");
     }
 
     fn run(line: &str) -> (String, Vec<Command>) {

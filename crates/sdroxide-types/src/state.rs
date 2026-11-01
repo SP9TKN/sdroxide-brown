@@ -477,6 +477,10 @@ pub struct RadioState {
     /// see [`crate::ScannerConfig`] — because this struct is sent whole on
     /// every change and a skip list does not belong in that.
     pub scan: crate::ScanState,
+    /// The memory channel a recall or a scan last put the dial on. Several
+    /// channels can share a frequency, and only this says which one it was.
+    #[serde(default)]
+    pub active_memory: Option<u32>,
     /// Impulse noise blanker on the raw IQ stream.
     pub noise_blanker: bool,
     /// Which wideband skimmers (CW / PSK / RTTY) run, and the squelch each
@@ -678,6 +682,7 @@ impl Default for RadioState {
             tx: TxState { drive: 0.1, tune_drive: 0.05, mic_gain: 0.5, ..TxState::default() },
             band: Band::M20,
             scan: crate::ScanState::default(),
+            active_memory: None,
             noise_blanker: false,
             skimmer: crate::SkimmerSettings::default(),
             ism: crate::IsmSettings::default(),

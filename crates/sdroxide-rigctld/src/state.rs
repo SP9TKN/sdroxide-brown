@@ -30,6 +30,8 @@ pub struct RigState {
     pub muted: bool,
     /// Signal strength in dBm, reported as Hamlib's `STRENGTH` (S9 = −73 dBm).
     pub strength_dbm: i32,
+    /// The memory channel last recalled or scanned, for `e`.
+    pub active_memory: Option<u32>,
     pub noise_blanker: bool,
     pub noise_reduction: bool,
     pub auto_notch: bool,
@@ -61,6 +63,7 @@ impl Default for RigState {
             band: Band::M20,
             muted: false,
             strength_dbm: -73,
+            active_memory: None,
             noise_blanker: false,
             noise_reduction: false,
             auto_notch: false,

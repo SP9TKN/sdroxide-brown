@@ -163,6 +163,13 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, req_tx: Sender<Server
 }
 
 fn client(stream: TcpStream, shared: &Shared, req_tx: &Sender<ServerRequest>) {
+    // On Windows a socket accepted from a non-blocking listener is non-blocking
+    // too: the read timeout below would never wait and this loop would spin a
+    // core for as long as the peer stays connected.
+    if stream.set_nonblocking(false).is_err() {
+        warn!("rigctld client: could not make the socket blocking");
+        return;
+    }
     if stream.set_nodelay(true).is_err() {
         debug!("rigctld client: could not disable Nagle");
     }

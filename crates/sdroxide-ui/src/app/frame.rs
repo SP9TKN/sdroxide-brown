@@ -1299,7 +1299,14 @@ impl eframe::App for SdroxideApp {
                 tr!("frame-rx-only-nudge")
             })
         });
-        if let Some(notice) = notice {
+        // What the digital voice decoder recognises is no warning: a plain line, for
+        // as long as the signal lasts.
+        let dsd_line = notice.as_deref().and_then(|n| n.strip_prefix("DSD: ")).map(str::to_owned);
+        if let Some(text) = dsd_line {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+                ui.label(RichText::new(text).size(15.0).strong());
+            });
+        } else if let Some(notice) = notice {
             let (wash, rule, mark, ink) = notice_banner_colors();
             egui::Frame::new()
                 .fill(wash)
@@ -4116,7 +4123,7 @@ impl SdroxideApp {
                 RadioEvent::WavelogProbe(p) => self.wavelog_probe = Some(*p),
                 RadioEvent::WavelogBatch(b) => self.on_wavelog_batch(*b),
                 RadioEvent::Notice(n) => {
-                    if self.focused {
+                    if self.focused && !n.as_deref().is_some_and(|t| t.starts_with("DSD: ")) {
                         self.speech.announcer.on_notice(n.as_deref(), now);
                     }
                     charge_failed_public_sdr(

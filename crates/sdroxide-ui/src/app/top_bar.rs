@@ -2397,13 +2397,19 @@ impl SdroxideApp {
     }
 
     /// The name of the stored memory channel the active VFO is parked on, if
-    /// any: same frequency to the Hz the readout shows, and same mode.
+    /// any: same frequency to the Hz the readout shows, and same mode. The one
+    /// a recall or a scan put it on comes first, since others can share the dial.
     fn memory_name_at_vfo(&self) -> Option<&str> {
         let hz = self.state.active_freq_hz().round() as i64;
         let mode = self.state.rx[0].mode;
-        self.memories
-            .iter()
-            .find(|m| m.mode == mode && m.freq_hz.round() as i64 == hz)
+        let on_dial = |m: &&sdroxide_types::MemoryChannel| {
+            m.mode == mode && m.freq_hz.round() as i64 == hz
+        };
+        self.state
+            .active_memory
+            .and_then(|id| self.memories.iter().find(|m| m.id == id))
+            .filter(on_dial)
+            .or_else(|| self.memories.iter().find(on_dial))
             .map(|m| m.name.as_str())
     }
 

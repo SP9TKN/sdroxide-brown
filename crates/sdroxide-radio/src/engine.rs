@@ -829,6 +829,8 @@ struct RxChain {
     offset_hz: f64,
     /// Smoothed squelch gate gain (0 = closed, 1 = open).
     sq_gain: f32,
+    /// Shuts that gate when a carrier goes, ahead of the noise it leaves behind.
+    tail: crate::tail_gate::TailGate,
     /// Whether this chain has already reported a sample that was not a number.
     /// Said once and not again: the value is knowing that it happened at all
     /// and roughly when, not a line per block from a stage that has gone wrong.
@@ -902,6 +904,7 @@ impl RxChain {
             out_rate,
             offset_hz: 0.0,
             sq_gain: 1.0,
+            tail: crate::tail_gate::TailGate::new(),
             said_impossible: false,
             tap_enabled: false,
             tap_out: Vec::new(),
@@ -1240,6 +1243,22 @@ impl RxChain {
                 *m *= self.sq_gain;
                 *sd *= self.sq_gain;
             }
+        } else if let Some(filtered) =
+            demod.carrier_samples().filter(|f| f.len() == self.audio_buf.len())
+        {
+            // A carrier's end is sharper than the meter can see, and the noise
+            // after it is the loudest thing a receiver plays. See `TailGate`.
+            self.tail.process(
+                &mut self.audio_buf,
+                filtered.iter().map(|z| z.norm_sqr()),
+                audio_rate,
+                crate::tail_gate::TailLevels {
+                    open,
+                    squelch_db: rx.squelch_db,
+                    meter_db: demod.power_dbfs(),
+                },
+                &mut self.sq_gain,
+            );
         } else {
             for s in &mut self.audio_buf {
                 self.sq_gain += (sq_target - self.sq_gain) * 0.002;
@@ -1449,6 +1468,10 @@ struct Scan {
     mem_slice: usize,
 }
 
+/// How long after a busy reading the scan looks again before it stops. Long
+/// enough for a retune transient to fall away; a free channel never pays it.
+const SCAN_CONFIRM: Duration = Duration::from_millis(250);
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ScanPhase {
     /// The front end has just moved; neither the FFT nor the meter means
@@ -1456,6 +1479,11 @@ enum ScanPhase {
     Settling(Instant),
     /// Parked on a candidate, listening long enough to be sure.
     Probing(Instant),
+    /// The meter was over the threshold when the probe ended, but a hardware
+    /// retune can do that alone: its glitch rings through the meter's one-pole
+    /// for a few hundred milliseconds with nothing on the air. A second look
+    /// after [`SCAN_CONFIRM`] tells the two apart.
+    Confirming(Instant),
     /// Stopped on something. `last_busy` is the last moment the signal was
     /// actually there, which is what a carrier-resume waits on.
     Holding { since: Instant, last_busy: Instant },
@@ -3621,6 +3649,8 @@ struct Engine {
     voice_rs_out_rate: f64,
     voice_buf: Vec<f32>,
     voice_play: Vec<f32>,
+    /// Digital voice on an FM channel, recognised and switched to by itself.
+    dsd: crate::dsd_link::DsdLink,
     /// The main chain's audio for this block, copied out so the borrow of the
     /// chain ends before a digital-voice mode gets the chance to replace it.
     main_play: Vec<f32>,
@@ -5164,6 +5194,7 @@ fn engine_thread(
         voice_rs_out_rate: 0.0,
         voice_buf: Vec::new(),
         voice_play: Vec::new(),
+        dsd: crate::dsd_link::DsdLink::new(engine_cfg.store.dir().ok()),
         main_play: Vec::new(),
         main_play_r: Vec::new(),
         // Two minutes of the speaker's audio. Sized from the output rate, which
@@ -5424,6 +5455,11 @@ fn engine_thread(
     // Built once: a pool is threads, and starting them per block would cost
     // more than the fork saves. `None` on a small machine — see [`lane_pool`].
     let pool = lane_pool();
+
+    // A start that carries on scanning, for a restart nobody is there to press START after.
+    if std::env::var_os("SDROXIDE_AUTOSCAN").is_some() {
+        engine.set_scanning(true);
+    }
 
     let mut buf = vec![Complex32::default(); 16_384];
     // Where a decimated block lands. A local rather than a field on the engine,
@@ -6266,7 +6302,7 @@ impl Engine {
             self.mixer.as_ref().is_some_and(|m| m.udp_audio.is_some()),
             self.caps.rx_audio_external,
         );
-        let rx0 = self.state.rx[0];
+        let rx0 = self.main_rx_for_chain();
         let want_voice = self.wants_chain_voice();
         self.refresh_channel_rate();
         // **Only the chain needs a main.** `finish_audio` is where a
@@ -6351,7 +6387,7 @@ impl Engine {
             self.mixer.as_ref().is_some_and(|m| m.udp_audio.is_some()),
             self.caps.rx_audio_external,
         );
-        let rx0 = self.state.rx[0];
+        let rx0 = self.main_rx_for_chain();
         let want_voice = self.wants_chain_voice();
         // Named apart so the compiler can see that the three lanes below borrow
         // disjoint fields of the engine.
@@ -6506,6 +6542,7 @@ impl Engine {
             // Fall back to one speaker block (10 ms at the output rate) so every
             // lane has a length to be taken at. See `take_dab_audio_into`.
             let block = self.main_play.len().max(speaker_block(out_rate));
+            self.feed_dsd();
             if self.take_preview_audio(out_rate, block) {
                 unscaled_preview = true;
                 self.main_play.clear();
@@ -6518,7 +6555,7 @@ impl Engine {
                 if want_rec {
                     self.main_play_rec.extend_from_slice(&self.voice_prev_out);
                 }
-            } else if self.take_voice_audio(out_rate) {
+            } else if self.take_voice_audio(out_rate) || self.take_dsd_audio(out_rate, block) {
                 let rx0 = &self.state.rx[0];
                 let vol = if rx0.muted { 0.0 } else { rx0.volume * rx0.volume };
                 self.main_play.clear();
@@ -7167,6 +7204,50 @@ impl Engine {
     /// [`Engine::take_voice_audio`] declined, so decoded speech still plays.
     fn mutes_analog_audio(&self) -> bool {
         self.digi.as_ref().is_some_and(|d| d.mutes_analog_audio())
+    }
+
+    /// Hand an FM channel to the digital voice decoder, whatever the operator is
+    /// doing with it: scanning, parked on it or tuning past. It costs nothing while the
+    /// squelch has nothing to listen to.
+    fn feed_dsd(&mut self) {
+        let rx0 = &self.state.rx[0];
+        let squelch_db = rx0.squelch_db;
+        let disc = (rx0.mode == Mode::Nfm && !self.tx_active)
+            .then(|| self.main.as_ref().and_then(|m| m.demod.as_ref()))
+            .flatten();
+        match disc.and_then(|d| Some((d.raw_discriminator()?, d.audio_rate(), d.power_dbfs()))) {
+            Some((disc, rate, level)) => {
+                let freq = self.state.rx_freq_hz();
+                self.dsd.feed(disc, rate, level >= squelch_db, freq);
+            }
+            None => self.dsd.idle(),
+        }
+        if let Some(label) = self.dsd.take_label() {
+            let notice = label.map(|l| format!("DSD: {l}"));
+            let _ = self.event_tx.send(RadioEvent::Notice(notice));
+        }
+    }
+
+    /// Decoded digital voice for this block, in place of the analog audio, while the
+    /// channel is digital. Silence counts: the buzz of a signal the decoder has
+    /// recognised but cannot speak for is not worth hearing either.
+    fn take_dsd_audio(&mut self, out_rate: f64, block: usize) -> bool {
+        if !self.dsd.digital() {
+            return false;
+        }
+        let at_decoder = (block as f64 * sdroxide_dsd::RATE_HZ as f64 / out_rate).round() as usize;
+        self.voice_buf.clear();
+        self.dsd.take_audio(at_decoder, &mut self.voice_buf);
+        if (out_rate - self.voice_rs_out_rate).abs() > 0.01 {
+            self.voice_rs_out_rate = out_rate;
+            self.voice_rs = MonoResampler::new(sdroxide_dsd::RATE_HZ as f64, out_rate);
+        }
+        self.voice_play.clear();
+        match self.voice_rs.as_mut() {
+            Some(r) => r.push(&self.voice_buf, &mut self.voice_play),
+            None => self.voice_play.extend_from_slice(&self.voice_buf),
+        }
+        true
     }
 
     /// Pull decoded speech from a digital-voice mode into `voice_play`, at
@@ -10348,6 +10429,7 @@ impl Engine {
             RecallMemory(id) => {
                 self.stop_scan_for_operator();
                 if let Some(m) = self.memories.iter().find(|m| m.id == id).cloned() {
+                    self.state.active_memory = Some(id);
                     // Into the config *before* the mode switch: entering RTTY
                     // builds the modem from `digi_config`, and it has to be
                     // born with the memory's setup rather than the previous one.
@@ -13961,6 +14043,7 @@ impl Engine {
             band: self.state.band,
             muted: rx.muted,
             strength_dbm: self.last_s_dbm.round() as i32,
+            active_memory: self.state.active_memory,
             noise_blanker: self.state.noise_blanker,
             noise_reduction: rx.noise_reduction.is_on(),
             auto_notch: rx.auto_notch,
@@ -16411,6 +16494,11 @@ impl Engine {
                     self.scan_decide(now);
                 }
             }
+            ScanPhase::Confirming(until) => {
+                if now >= until {
+                    self.scan_confirm(now);
+                }
+            }
             ScanPhase::Holding { since, last_busy } => self.scan_hold(now, since, last_busy),
         }
     }
@@ -16446,11 +16534,35 @@ impl Engine {
         self.scan_advance(now);
     }
 
-    /// The dwell on a candidate is up: stop here, or carry on.
+    /// The main receiver's settings as its chain should see them. While a scan
+    /// is only looking at a channel the squelch stays shut: a hardware retune can
+    /// lift the level over it for a moment with nothing on the air, and that
+    /// moment would reach the speaker as a burst of noise. It opens once the scan
+    /// has confirmed the signal and stopped.
+    fn main_rx_for_chain(&self) -> RxState {
+        let mut rx = self.state.rx[0];
+        if self.state.scan.running && !self.state.scan.holding {
+            rx.squelch_db = f32::INFINITY;
+        }
+        rx
+    }
+
+    /// The dwell on a candidate is up: look again shortly, or carry on.
     fn scan_decide(&mut self, now: Instant) {
         let busy = self.scan_is_busy();
         self.record_voice();
         if busy {
+            if let Some(sc) = self.scan.as_mut() {
+                sc.phase = ScanPhase::Confirming(now + SCAN_CONFIRM);
+            }
+        } else {
+            self.scan_advance(now);
+        }
+    }
+
+    /// The second look: a real signal is still there, a retune transient is not.
+    fn scan_confirm(&mut self, now: Instant) {
+        if self.scan_is_busy() {
             if let Some(sc) = self.scan.as_mut() {
                 sc.phase = ScanPhase::Holding { since: now, last_busy: now };
             }
@@ -16762,6 +16874,7 @@ impl Engine {
                 // resolves its shift against the frequency it lands on, and the
                 // one being left is the wrong band to ask about.
                 self.set_repeater(repeater);
+                self.state.active_memory = Some(id);
             }
             ScanTarget::Freq(hz) => {
                 if self.state.rx[0].mode != self.scan_cfg.mode {
@@ -16811,8 +16924,15 @@ impl Engine {
         match (forever, self.scan_cfg.kind) {
             (false, _) => {}
             (true, ScanKind::Memories) => {
-                if let Some(id) =
-                    self.memories.iter().find(|m| (m.freq_hz - here).abs() < 1.0).map(|m| m.id)
+                // The channel being scanned first: another one on this frequency,
+                // filed in another folder, would not stop the scan coming back.
+                let on_dial = |m: &&sdroxide_types::MemoryChannel| (m.freq_hz - here).abs() < 1.0;
+                let scanned = self
+                    .state
+                    .active_memory
+                    .and_then(|id| self.memories.iter().find(|m| m.id == id))
+                    .filter(on_dial);
+                if let Some(id) = scanned.or_else(|| self.memories.iter().find(on_dial)).map(|m| m.id)
                     && !self.scan_cfg.skip.contains(&id)
                 {
                     self.scan_cfg.skip.push(id);

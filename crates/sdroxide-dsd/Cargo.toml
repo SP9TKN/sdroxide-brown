@@ -1,0 +1,22 @@
+[package]
+name = "sdroxide-dsd"
+version.workspace = true
+edition.workspace = true
+# DSDcc is GPL-3.0-or-later and mbelib is ISC, both covered by the workspace's
+# licence. mbelib describes vocoders covered by DVSI's patents: this crate is for a
+# private build and is not meant to be shipped.
+license.workspace = true
+
+# Native-only: links vendored C++ (`vendor/dsdcc`) and C (`vendor/mbelib`).
+
+[features]
+# The decoder itself. Without it `Receiver` is an empty stand-in that never recognises
+# anything, for checking everything around the decoder with the decoder left out.
+native = []
+
+[[example]]
+name = "decode_file"
+required-features = ["native"]
+
+[build-dependencies]
+cc = "1"

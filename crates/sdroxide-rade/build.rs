@@ -96,9 +96,12 @@ fn main() {
     println!("cargo:rustc-link-lib=static=opus");
     println!("cargo:rustc-link-lib=dylib=m");
 
+    let plain = |p: &std::path::Path| {
+        p.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/")
+    };
     let mut builder = bindgen::Builder::default()
-        .header(rade_c.join("src/rade_api.h").to_string_lossy())
-        .header(manifest.join("src/shim.h").to_string_lossy())
+        .header(plain(&rade_c.join("src/rade_api.h")))
+        .header(plain(&manifest.join("src/shim.h")))
         .allowlist_function("rade_.*")
         .allowlist_function("sdrx_voc_.*")
         .allowlist_type("RADE_COMP")
@@ -112,7 +115,7 @@ fn main() {
         .derive_debug(false)
         .clang_arg("-DHAVE_CONFIG_H");
     for inc in &includes {
-        builder = builder.clang_arg(format!("-I{}", inc.display()));
+        builder = builder.clang_arg(format!("-I{}", plain(inc)));
     }
     builder
         .generate()
