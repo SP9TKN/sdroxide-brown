@@ -6305,7 +6305,7 @@ impl Engine {
         // So it is on when *either* consumer wants it. A stream nobody asked
         // for costs one `is_some()`, and the tap is already being built.
         let want_rec_main = wants_recording_tap(
-            self.recorder.is_some(),
+            self.recorder.is_some() || self.tci_wants_heard(),
             self.mixer.as_ref().is_some_and(|m| m.udp_audio.is_some()),
             self.caps.rx_audio_external,
         );
@@ -6390,7 +6390,7 @@ impl Engine {
         // So it is on when *either* consumer wants it. A stream nobody asked
         // for costs one `is_some()`, and the tap is already being built.
         let want_rec_main = wants_recording_tap(
-            self.recorder.is_some(),
+            self.recorder.is_some() || self.tci_wants_heard(),
             self.mixer.as_ref().is_some_and(|m| m.udp_audio.is_some()),
             self.caps.rx_audio_external,
         );
@@ -6473,12 +6473,18 @@ impl Engine {
         }
     }
 
+    /// Whether a TCI client reads the recording copy, which otherwise fills only for the
+    /// recorder and the UDP stream.
+    fn tci_wants_heard(&self) -> bool {
+        self.tci_srv.as_ref().is_some_and(|s| s.wants_audio() && s.wants_heard_audio())
+    }
+
     /// Everything downstream of the receive chain: the speaker, the decoders,
     /// the recorders and the lanes that take their own decimation of the raw
     /// block. Split from [`Engine::run_audio`] so the chain itself can be
     /// forked — see [`Engine::process_block`].
     fn finish_audio(&mut self, iq: &[Complex32]) {
-        let want_rec = self.recorder.is_some();
+        let want_rec = self.recorder.is_some() || self.tci_wants_heard();
         // Set while a voice-keyer preview has the speakers: that audio never
         // passed the AF knob, so LOUDNESS (which lifts by what the knob took
         // away) must leave it alone or it would lift full-level audio.
@@ -6789,15 +6795,19 @@ impl Engine {
         // resampled to the 48 kHz TCI mandates.
         if let (Some(srv), Some(main)) = (self.tci_srv.as_ref(), self.main.as_ref()) {
             if main.tap_enabled && srv.wants_audio() {
-                let in_rate = main.audio_rate();
+                let (tap, in_rate) = if srv.wants_heard_audio() {
+                    (self.main_play_rec.as_slice(), main.out_rate)
+                } else {
+                    (main.tap_out.as_slice(), main.audio_rate())
+                };
                 if (in_rate - self.tci_aud_in_rate).abs() > 0.01 {
                     self.tci_aud_in_rate = in_rate;
                     self.tci_aud_rs = MonoResampler::new(in_rate, 48_000.0);
                 }
                 self.tci_aud_buf.clear();
                 match self.tci_aud_rs.as_mut() {
-                    Some(r) => r.push(&main.tap_out, &mut self.tci_aud_buf),
-                    None => self.tci_aud_buf.extend_from_slice(&main.tap_out),
+                    Some(r) => r.push(tap, &mut self.tci_aud_buf),
+                    None => self.tci_aud_buf.extend_from_slice(tap),
                 }
                 srv.on_rx_audio(&self.tci_aud_buf);
             }

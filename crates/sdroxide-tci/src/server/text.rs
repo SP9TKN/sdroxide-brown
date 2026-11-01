@@ -22,6 +22,9 @@ pub(crate) enum ClientReq {
     IqRate(u32),
     /// `audio_start` / `audio_stop`.
     Audio(bool),
+    /// `audio_heard:<bool>`, ours and not in the TCI spec: RX audio as a listener
+    /// hears it, past the squelch, rather than the decoders' tap.
+    AudioHeard(bool),
     /// `tx_sensors_enable:<bool>`.
     TxSensors(bool),
     /// Understood but deliberately not acted on. The caller re-broadcasts the
@@ -124,6 +127,7 @@ pub(crate) fn translate(cmd: &str, args: &str, state: &TciStateSnapshot) -> Opti
         // `<enable>[,<period ms>]` — the second field is a reporting interval,
         // not a receiver index, so this one is not `indexed_flag`.
         "tx_sensors_enable" => ClientReq::TxSensors(flag(a.first()?)?),
+        "audio_heard" => ClientReq::AudioHeard(flag(a.first()?)?),
         // We have no per-receiver S-meter reporting; accept it so the client
         // gets its acknowledgement rather than a silence it may time out on.
         "rx_sensors_enable" => ClientReq::Ignored,
@@ -310,6 +314,8 @@ mod tests {
         assert_eq!(tr("iq_samplerate:192000;"), Some(ClientReq::IqRate(192_000)));
         assert_eq!(tr("audio_start:0;"), Some(ClientReq::Audio(true)));
         assert_eq!(tr("audio_stop:0;"), Some(ClientReq::Audio(false)));
+        assert_eq!(tr("audio_heard:true;"), Some(ClientReq::AudioHeard(true)));
+        assert_eq!(tr("audio_heard:false;"), Some(ClientReq::AudioHeard(false)));
         // Only receiver 0 carries streams.
         assert_eq!(tr("iq_start:1;"), Some(ClientReq::Ignored));
         assert_eq!(tr("audio_start:1;"), Some(ClientReq::Ignored));

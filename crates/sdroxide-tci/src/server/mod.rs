@@ -154,6 +154,7 @@ pub(crate) struct AudioBlock(pub Vec<f32>);
 pub(crate) struct Subs {
     pub iq_on: AtomicBool,
     pub audio_on: AtomicBool,
+    pub audio_heard: AtomicBool,
     pub tx_sensors: AtomicBool,
     /// Realtime frames dropped because this client's data lane was full.
     pub dropped: AtomicUsize,
@@ -167,6 +168,8 @@ pub(crate) struct Shared {
     pub iq_rate: AtomicU32,
     /// Whether at least one client is subscribed to RX audio.
     pub audio_on: AtomicBool,
+    /// Whether a client asked for `audio_heard`. There is one stream, so all of them get it.
+    pub audio_heard: AtomicBool,
     /// Whether a client currently holds the transmit key.
     pub tx_keyed: AtomicBool,
 }
@@ -277,6 +280,11 @@ impl TciServerController {
 
     pub fn wants_audio(&self) -> bool {
         self.shared.audio_on.load(Ordering::Relaxed)
+    }
+
+    /// Whether the stream should be what a listener hears, not the decoders' tap.
+    pub fn wants_heard_audio(&self) -> bool {
+        self.shared.audio_heard.load(Ordering::Relaxed)
     }
 
     /// Whether a client currently holds the transmit key.

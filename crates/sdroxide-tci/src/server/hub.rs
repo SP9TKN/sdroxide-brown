@@ -373,6 +373,15 @@ impl Hub {
                     self.shared.audio_on.store(any, Ordering::Relaxed);
                     self.send_to(id, echo);
                 }
+                ClientReq::AudioHeard(on) => {
+                    if let Some(slot) = self.clients.get(&id) {
+                        slot.subs.audio_heard.store(on, Ordering::Relaxed);
+                    }
+                    let any =
+                        self.clients.values().any(|s| s.subs.audio_heard.load(Ordering::Relaxed));
+                    self.shared.audio_heard.store(any, Ordering::Relaxed);
+                    self.send_to(id, echo);
+                }
                 ClientReq::TxSensors(on) => {
                     if let Some(slot) = self.clients.get(&id) {
                         slot.subs.tx_sensors.store(on, Ordering::Relaxed);
@@ -492,6 +501,8 @@ impl Hub {
         self.recompute_iq();
         let any = self.clients.values().any(|s| s.subs.audio_on.load(Ordering::Relaxed));
         self.shared.audio_on.store(any, Ordering::Relaxed);
+        let any = self.clients.values().any(|s| s.subs.audio_heard.load(Ordering::Relaxed));
+        self.shared.audio_heard.store(any, Ordering::Relaxed);
         self.publish_clients();
     }
 
