@@ -6709,7 +6709,10 @@ impl Engine {
             self.rx_eq.configure(&self.state.rx[0].tone, self.audio_out_rate);
             self.rx_eq_cfg = self.state.rx[0].tone;
         }
-        if self.state.rx[0].tone.enabled {
+        // Not on decoded digital voice: it rides on an FM channel, but the FM
+        // profile's tone is for the analog voice, and its bass lift would undo the
+        // decoder's own high-pass.
+        if self.state.rx[0].tone.enabled && !self.dsd.digital() {
             self.rx_eq.process(&mut self.main_play);
         }
         // LOUDNESS after the tone: a lift that grows as the volume goes down,
