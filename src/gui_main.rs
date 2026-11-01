@@ -210,7 +210,7 @@ pub fn run_multi(
     // close, and for the rest in `SdroxideApp::on_exit` — so every device
     // closes before process teardown can race the C libraries' exit handlers.
     sdroxide_ui::event_loop::run(
-        "sdroxide-brown",
+        "sdroxide",
         options,
         Box::new(move |cc| {
             let mut multi =
@@ -490,7 +490,7 @@ pub fn run_screenshot(
     };
 
     let run_result = sdroxide_ui::event_loop::run(
-        "sdroxide-brown",
+        "sdroxide",
         options,
         Box::new(move |cc| {
             let multi = sdroxide_ui::MultiApp::new(cc, tabs, Some(factory), Some(remote_factory()));

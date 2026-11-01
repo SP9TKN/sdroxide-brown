@@ -661,16 +661,10 @@ fn upstream_config_dir() -> Option<PathBuf> {
 /// upstream's rather than inside it, so a tester's two builds are completely
 /// independent with nothing to configure.
 fn brown_config_dir() -> Result<PathBuf, ConfigError> {
-    let base = upstream_config_dir().ok_or(ConfigError::NoConfigDir)?;
-    // `sdroxide` -> `sdroxide-brown`, and `org.sdroxide.sdroxide` ->
-    // `org.sdroxide.sdroxide-brown` on macOS, where the last component is the
-    // reverse-DNS id. Appending to the whole path rather than replacing a
-    // component does the right thing on both.
-    let name = base
-        .file_name()
-        .map(|n| format!("{}-brown", n.to_string_lossy()))
-        .ok_or(ConfigError::NoConfigDir)?;
-    Ok(base.with_file_name(name))
+    // This station's panel, dial and memory generator all read the shared
+    // directory, so this build stays in it. With the two the same, the migration
+    // finds its target already there and does nothing.
+    upstream_config_dir().ok_or(ConfigError::NoConfigDir)
 }
 
 pub fn config_dir() -> Result<PathBuf, ConfigError> {
