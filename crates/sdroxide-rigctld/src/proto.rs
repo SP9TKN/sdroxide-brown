@@ -451,6 +451,12 @@ fn dispatch(
                 out.value("Level Value", format!("{:.6}", st.mic_gain));
                 out.finish(OK, true)
             }
+            // Not Hamlib's 0..1 but the dBFS of the radio's own SQL control. It stays out of
+            // the advertised levels, so only a client that knows this asks for it.
+            Some(l) if l == "SQL" => {
+                out.value("Level Value", format!("{:.1}", st.squelch_db));
+                out.finish(OK, true)
+            }
             Some(l) if l == "STRENGTH" => {
                 // Hamlib's STRENGTH is S-units above S9, in dB: S9 = -73 dBm.
                 out.value("Level Value", st.strength_dbm + 73);
@@ -472,6 +478,10 @@ fn dispatch(
                 }
                 ("MICGAIN", Some(v)) => {
                     cmds.push(Command::SetMicGain(v.clamp(0.0, 1.0) as f32));
+                    out.finish(OK, false)
+                }
+                ("SQL", Some(v)) => {
+                    cmds.push(Command::SetSquelch { rx: RxId::Main, db: v.clamp(-150.0, 0.0) as f32 });
                     out.finish(OK, false)
                 }
                 ("", _) => out.finish(EINVAL, false),
@@ -645,6 +655,16 @@ fn set_mode(args: &[&str], st: &RigState, cmds: &mut Vec<Command>, out: Out) -> 
     let Some(name) = args.first() else { return out.finish(EINVAL, false) };
     let Some(mode) = from_hamlib_mode(name) else { return out.finish(EINVAL, false) };
     if name.eq_ignore_ascii_case(to_hamlib_mode(st.mode)) {
+        // The mode already reported is no change, but a new width is. Not on a digital
+        // mode: those clients write back what they read, and the panel owns that filter.
+        if !name.eq_ignore_ascii_case("PKTUSB")
+            && let Some(w) = args.get(1).and_then(|s| s.parse::<i32>().ok())
+            && w > 0
+            && w != st.passband_hz()
+        {
+            let (lo, hi) = filter_for(st.mode, w);
+            cmds.push(Command::SetFilter { rx: RxId::Main, lo, hi });
+        }
         return out.finish(OK, false);
     }
     cmds.push(Command::SetMode { rx: RxId::Main, mode });
@@ -889,6 +909,25 @@ mod tests {
     fn zero_width_leaves_the_filter_alone() {
         let (_, cmds) = run("M CW 0");
         assert_eq!(cmds.len(), 1);
+    }
+
+    #[test]
+    fn a_new_width_in_the_same_mode_sets_the_filter() {
+        let s = RigState { mode: Mode::Nfm, filter_lo: -5000.0, filter_hi: 5000.0, ..st() };
+        let (reply, cmds) = run_with("M FM 12000", &s, &RigctldConfig::default());
+        assert_eq!(reply, "RPRT 0\n");
+        assert_eq!(cmds, vec![Command::SetFilter { rx: RxId::Main, lo: -6000.0, hi: 6000.0 }]);
+        let (_, same) = run_with("M FM 10000", &s, &RigctldConfig::default());
+        assert!(same.is_empty(), "the width already in force is no change");
+    }
+
+    #[test]
+    fn squelch_is_read_and_set_only_when_asked() {
+        let s = RigState { squelch_db: -40.0, ..st() };
+        let (reply, cmds) = run_with("l SQL", &s, &RigctldConfig::default());
+        assert_eq!(reply, "-40.0\n");
+        assert!(cmds.is_empty(), "reading must not touch it");
+        assert_eq!(run("L SQL -55.5").1, vec![Command::SetSquelch { rx: RxId::Main, db: -55.5 }]);
     }
 
     #[test]

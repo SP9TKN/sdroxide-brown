@@ -23,6 +23,8 @@ pub struct RigState {
     pub drive: f32,
     /// 0.0..=1.0, reported as Hamlib's `AF`.
     pub volume: f32,
+    /// dBFS, the radio's own SQL control, for the unadvertised level `SQL`.
+    pub squelch_db: f32,
     /// 0.0..=1.0, reported as Hamlib's `MICGAIN`.
     pub mic_gain: f32,
     /// Current band, so `vfo_op BAND_UP`/`BAND_DOWN` know where to step from.
@@ -58,6 +60,7 @@ impl Default for RigState {
             rit_hz: 0,
             xit_hz: 0,
             drive: 0.0,
+            squelch_db: -150.0,
             volume: 0.5,
             mic_gain: 0.5,
             band: Band::M20,

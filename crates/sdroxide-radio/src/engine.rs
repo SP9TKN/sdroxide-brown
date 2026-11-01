@@ -14052,6 +14052,7 @@ impl Engine {
             xit_hz: self.state.xit.effective_hz() as i32,
             drive: self.state.tx.drive,
             volume: rx.volume,
+            squelch_db: rx.squelch_db,
             mic_gain: self.state.tx.mic_gain,
             band: self.state.band,
             muted: rx.muted,
