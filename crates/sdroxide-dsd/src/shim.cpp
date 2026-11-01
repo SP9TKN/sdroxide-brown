@@ -60,6 +60,8 @@ void *sdrx_dsd_new(int slow) {
     }
     d->setUpsampling(6);
     d->setStereo(false);
+    // The vocoder's speech is bass-heavy without it; SDRangel offers the same switch.
+    d->useHPMbelib(true);
     d->setTDMAStereo(false);
     return d;
 }
