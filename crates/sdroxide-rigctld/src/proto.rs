@@ -558,13 +558,27 @@ fn dispatch(
         // ── Scanning ─────────────────────────────────────────────────────────
         // Hamlib's `scan`: `g MEM 0` starts the radio's own scanner on whatever it
         // is set to scan, `g STOP 0` stops it. `g NEXT 0` is ours: leave the channel
-        // the scan is holding on and carry on. There is deliberately no way to skip a
-        // channel for good from here.
+        // the scan is holding on and carry on. Nothing here skips the held channel for
+        // good; `g EXCL <id>` and `g INCL <id>` (ours) take a memory the operator named
+        // out of the memory scan or put it back.
         "scan" => {
             match args.first().map(|s| s.to_ascii_uppercase()).unwrap_or_default().as_str() {
                 "STOP" => cmds.push(Command::SetScanning(false)),
                 "MEM" | "VFO" | "SLCT" | "PROG" => cmds.push(Command::SetScanning(true)),
                 "NEXT" => cmds.push(Command::ScanNext),
+                op @ ("EXCL" | "INCL") => {
+                    let Some(id) = args.get(1).and_then(|s| s.parse::<u32>().ok()) else {
+                        return out.finish(EINVAL, false);
+                    };
+                    let mut cfg = st.scanner.clone();
+                    cfg.skip.retain(|&s| s != id);
+                    if op == "EXCL" {
+                        cfg.skip.push(id);
+                    }
+                    if cfg != st.scanner {
+                        cmds.push(Command::SetScannerConfig(cfg));
+                    }
+                }
                 "" => return out.finish(EINVAL, false),
                 _ => return out.finish(ENAVAIL, false),
             }
@@ -1029,6 +1043,20 @@ mod tests {
         assert_eq!(run_with("u NB", &s, &cfg).0, "1\n");
         assert_eq!(run_with("L RFPOWER 0.8", &s, &cfg).1, vec![Command::SetTxDrive(0.8)]);
         assert_eq!(run_with("U NB 0", &s, &cfg).1, vec![Command::SetNoiseBlanker(false)]);
+    }
+
+    #[test]
+    fn a_memory_is_taken_out_of_the_scan_and_put_back() {
+        let with = |skip: Vec<u32>| sdroxide_types::ScannerConfig { skip, ..Default::default() };
+        let s = RigState { scanner: with(vec![7]), ..st() };
+        let cfg = RigctldConfig::default();
+        let (reply, cmds) = run_with("g EXCL 12", &s, &cfg);
+        assert_eq!(reply, "RPRT 0\n");
+        assert_eq!(cmds, vec![Command::SetScannerConfig(with(vec![7, 12]))]);
+        assert_eq!(run_with("g INCL 7", &s, &cfg).1, vec![Command::SetScannerConfig(with(vec![]))]);
+        assert!(run_with("g INCL 99", &s, &cfg).1.is_empty(), "already scanned: no change");
+        assert!(run_with("g EXCL 7", &s, &cfg).1.is_empty(), "already skipped: no change");
+        assert!(run("g EXCL").0.starts_with("RPRT -"), "a memory has to be named");
     }
 
     #[test]

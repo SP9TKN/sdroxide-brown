@@ -27,6 +27,8 @@ pub struct RigState {
     pub squelch_db: f32,
     /// Whether the radio's own scanner runs, for the unadvertised function `SCAN`.
     pub scanning: bool,
+    /// The scanner's settings, so a memory can be taken out of the scan or put back.
+    pub scanner: sdroxide_types::ScannerConfig,
     /// 0.0..=1.0, reported as Hamlib's `MICGAIN`.
     pub mic_gain: f32,
     /// Current band, so `vfo_op BAND_UP`/`BAND_DOWN` know where to step from.
@@ -64,6 +66,7 @@ impl Default for RigState {
             drive: 0.0,
             squelch_db: -150.0,
             scanning: false,
+            scanner: sdroxide_types::ScannerConfig::default(),
             volume: 0.5,
             mic_gain: 0.5,
             band: Band::M20,

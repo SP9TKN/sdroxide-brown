@@ -14114,6 +14114,7 @@ impl Engine {
             volume: rx.volume,
             squelch_db: rx.squelch_db,
             scanning: self.state.scan.running,
+            scanner: self.scan_cfg.clone(),
             mic_gain: self.state.tx.mic_gain,
             band: self.state.band,
             muted: rx.muted,
