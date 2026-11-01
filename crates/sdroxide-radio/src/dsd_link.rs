@@ -5,10 +5,12 @@
 //! digital signal the analog audio makes way for what it decodes; the moment it stops
 //! finding one the channel is plain FM again. The operator never picks a mode.
 
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Sender, TrySendError, bounded};
 use sdroxide_dsd::{Presence, RATE_HZ, Receiver, Status};
@@ -25,6 +27,18 @@ const INPUT_GAIN: f32 = 38_000.0;
 const SHUT_ZEROS: usize = 1_200;
 /// Blocks queued for the decoder before the newest are dropped.
 const QUEUE_BLOCKS: usize = 64;
+/// Without a new proof, a carrier proved digital stays digital this long. A station
+/// does not turn analog mid-over, but a fade stops the proofs for a second or two.
+const STICKY: usize = 4 * RATE_HZ as usize;
+/// A carrier that begins on a frequency known to be digital waits this long for its
+/// first proof before it is taken for analog. The scanner joins calls in the middle,
+/// where a voice superframe carries its sync only every 360 ms.
+const KNOWN_WAIT: usize = RATE_HZ as usize * 3 / 2;
+/// Digital this long within one carrier makes a frequency known to be digital: a
+/// call, not a chance proof on an analog channel...
+const KNOWN_AFTER: usize = 2 * RATE_HZ as usize;
+/// ...for this long after it was last heard so.
+const KNOWN_FOR: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
 struct Shared {
@@ -207,6 +221,15 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
     // gets past the analog hold: proved later than the hold lasts, or the proof
     // lost with the carrier still there.
     let mut carrier_samples = 0usize;
+    // Samples since this carrier last earned a proof point, or since it began.
+    let mut quiet = 0usize;
+    // This carrier's time spent digital, and whether it was proved at all.
+    let mut digital_samples = 0usize;
+    let mut proved_here = false;
+    // Frequencies that carried a digital call lately, and whether this carrier
+    // began on one.
+    let mut known: HashMap<u64, Instant> = HashMap::new();
+    let mut start_known = false;
     while let Ok(block) = rx.recv() {
         if shared.forget.swap(false, Ordering::Relaxed) {
             presence = Presence::default();
@@ -216,17 +239,56 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
         }
         let carrier = block.iter().any(|s| *s != 0);
         carrier_samples = if carrier { carrier_samples + block.len() } else { 0 };
+        let freq = shared.freq_hz.load(Ordering::Relaxed);
+        if carrier && carrier_samples == block.len() {
+            quiet = 0;
+            digital_samples = 0;
+            proved_here = false;
+            start_known = known.get(&freq).is_some_and(|t| t.elapsed() < KNOWN_FOR);
+        } else if !carrier {
+            start_known = false;
+            proved_here = false;
+        }
         a.clear();
         b.clear();
         let done = decoder.push(&block, &mut a, &mut b);
         let st = decoder.status();
-        let digital = presence.update(block.len(), done.proofs);
+        let gap = quiet;
+        quiet = if done.proofs > 0 { 0 } else { quiet + block.len() };
+        let proved = presence.update(block.len(), done.proofs);
+        proved_here |= proved && carrier;
+        // Proved once, a carrier stays digital through a short starvation of the
+        // checks; a carrier on a frequency known to be digital starts so, while its
+        // first proof is awaited. The buzz played in every such gap before.
+        let hold = if proved_here {
+            STICKY
+        } else if start_known {
+            KNOWN_WAIT
+        } else {
+            0
+        };
+        let digital = proved || (carrier && quiet < hold);
         let was = shared.digital.swap(digital, Ordering::Relaxed);
+        if digital && carrier {
+            digital_samples += block.len();
+            if proved_here && digital_samples >= KNOWN_AFTER {
+                known.insert(freq, Instant::now());
+            }
+        }
+        let mhz = freq as f64 / 1e6;
+        let ms = carrier_samples * 1000 / RATE_HZ as usize;
         if digital != was && (digital || carrier) {
-            let mhz = shared.freq_hz.load(Ordering::Relaxed) as f64 / 1e6;
-            let ms = carrier_samples * 1000 / RATE_HZ as usize;
-            let what = if digital { "proved" } else { "proof lost, carrier still on," };
+            let what = if !digital {
+                "proof lost, carrier still on,"
+            } else if proved {
+                "proved"
+            } else {
+                "known digital, held from"
+            };
             log_line(&dir, &format!("{mhz:.4} {what} {ms} ms into the carrier"));
+        } else if digital && done.proofs > 0 && gap >= RATE_HZ as usize {
+            let gap_ms = gap * 1000 / RATE_HZ as usize;
+            log_line(&dir, &format!("{mhz:.4} held through {gap_ms} ms without proof, {ms} ms into the carrier"));
         }
         if digital {
             if let Ok(mut f) = shared.fifo.lock() {
