@@ -66,6 +66,12 @@ pub(crate) fn spawn(params: ClientParams) -> JoinHandle<()> {
 
 fn run(pr: ClientParams) {
     let ClientParams { id, stream, out, up_tx } = pr;
+    // On Windows a socket accepted from a non-blocking listener is non-blocking
+    // too: the read timeout below would never wait and this loop would spin a
+    // core for as long as the peer stays connected.
+    if stream.set_nonblocking(false).is_err() {
+        debug!(id, "TCI client: could not make the socket blocking");
+    }
     if stream.set_nodelay(true).is_err() {
         debug!(id, "TCI client: could not disable Nagle");
     }
