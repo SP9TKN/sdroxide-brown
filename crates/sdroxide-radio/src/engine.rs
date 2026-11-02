@@ -3675,6 +3675,8 @@ struct Engine {
     rx_loud_cfg: sdroxide_types::TxEqState,
     /// One loudness for every correspondent; see `leveler`.
     rx_leveler: crate::leveler::SpeechLeveler,
+    /// A state was held back from a window that was not reading; see `emit_state`.
+    state_skipped: std::sync::atomic::AtomicBool,
     /// Right channel of the main chain, non-empty only while WFM stereo is
     /// decoding and the sub receiver is off — or while the binaural widener
     /// below is placing the passband across the two ears.
@@ -5218,6 +5220,7 @@ fn engine_thread(
         rx_loud: ParametricEq::new(),
         rx_loud_cfg: sdroxide_types::TxEqState::default(),
         rx_leveler: crate::leveler::SpeechLeveler::new(),
+        state_skipped: std::sync::atomic::AtomicBool::new(false),
         binaural: None,
         bin_left: Vec::new(),
         speech_duck: 1.0,
@@ -5316,7 +5319,7 @@ fn engine_thread(
     engine.restore_gains();
     // The opening state goes out here rather than with the capabilities above,
     // so the first thing every UI sees is the port the radio is actually on.
-    let _ = engine.event_tx.send(RadioEvent::State(engine.state.clone()));
+    engine.emit_state();
     if let Some(mic) = &engine.mic {
         engine.mic_resampler = MonoResampler::new(mic.rate, 48_000.0);
     }
@@ -5786,6 +5789,7 @@ fn engine_thread(
                 lane_frames += 1;
             }
         }
+        engine.catch_up_state();
         stall.mark("spectrum");
         // Once a second, and only where somebody asked for it: this is the
         // measurement that tells a starved front end from a lane that is
@@ -5870,7 +5874,7 @@ fn engine_thread(
                 let mb = (w.bytes() / (1 << 20)) as u32;
                 if engine.state.iq_recording_mb != mb {
                     engine.state.iq_recording_mb = mb;
-                    let _ = engine.event_tx.send(RadioEvent::State(engine.state.clone()));
+                    engine.emit_state();
                 }
             }
             // The transmitter is on the air whether this engine keyed it or the
@@ -7406,7 +7410,7 @@ impl Engine {
                     self.update_tuning();
                 }
                 self.update_display_center();
-                let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                self.emit_state();
             }
             // The hardware centre moved out from under this engine — a sibling
             // stream on a shared-LO device retuned it. Adopt it: the span
@@ -7459,7 +7463,7 @@ impl Engine {
                 self.sync_qo100_window();
                 self.sync_hfdl_window();
                 self.update_tuning();
-                let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                self.emit_state();
             }
             // Power levels the rig reports (the operator moved them on the rig,
             // or these are the levels it came up with). Adopted, not overridden:
@@ -7468,14 +7472,14 @@ impl Engine {
                 let frac = frac.clamp(0.0, 1.0);
                 if self.state.tx.drive != frac {
                     self.state.tx.drive = frac;
-                    let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                    self.emit_state();
                 }
             }
             ControlUpdate::TuneDrive(frac) => {
                 let frac = frac.clamp(0.0, 1.0);
                 if self.state.tx.tune_drive != frac {
                     self.state.tx.tune_drive = frac;
-                    let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                    self.emit_state();
                 }
             }
             // The squelch the radio is set to, read when its control link
@@ -7486,7 +7490,7 @@ impl Engine {
                 let frac = frac.clamp(0.0, 1.0);
                 if self.state.rig_squelch != frac {
                     self.state.rig_squelch = frac;
-                    let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                    self.emit_state();
                 }
             }
             // Which socket the radio is receiving on, as the radio itself
@@ -7513,7 +7517,7 @@ impl Engine {
                 }
                 if self.state.antenna_rx != name {
                     self.state.antenna_rx = name.to_string();
-                    let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                    self.emit_state();
                 }
                 self.want_antenna.0 = Some(name.to_string());
             }
@@ -7526,7 +7530,7 @@ impl Engine {
             ControlUpdate::RxAntenna(on) => {
                 if self.state.rx_antenna != on {
                     self.state.rx_antenna = on;
-                    let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                    self.emit_state();
                 }
             }
             ControlUpdate::Ptt(closed) => self.apply_hw_ptt(closed),
@@ -7599,7 +7603,7 @@ impl Engine {
                     // the same number — see `reseat_dial_for_cw`, which moves
                     // ours rather than the radio's.
                     self.reseat_dial_for_cw();
-                    let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                    self.emit_state();
                 }
             }
         }
@@ -8312,13 +8316,13 @@ impl Engine {
                             d.abort_tx();
                         }
                     }
-                    let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                    self.emit_state();
                 }
                 DigiAction::UnkeyTx => {
                     self.digi_tx = false;
                     self.state.tx.ptt = false;
                     self.sync_tx_state();
-                    let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                    self.emit_state();
                 }
                 DigiAction::SstvLine { image_id, y, rgb } => {
                     let _ = self.event_tx.send(RadioEvent::SstvLine { image_id, y, rgb });
@@ -9049,7 +9053,7 @@ impl Engine {
             let before = (self.state.center_hz, self.state.sample_rate);
             self.update_display_center();
             if (self.state.center_hz, self.state.sample_rate) != before {
-                let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                self.emit_state();
             }
         }
     }
@@ -10196,7 +10200,7 @@ impl Engine {
                 } else {
                     self.stop_iq_recording();
                 }
-                let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                self.emit_state();
             }
             SetSubRx(on) => {
                 self.state.sub_rx_enabled = on;
@@ -10429,7 +10433,7 @@ impl Engine {
                 // report confirms it a round trip later.
                 if self.state.rx_antenna != on {
                     self.state.rx_antenna = on;
-                    let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+                    self.emit_state();
                 }
             }
             SetAntenna { dir, name } => {
@@ -12034,7 +12038,7 @@ impl Engine {
                 return;
             }
         }
-        let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+        self.emit_state();
     }
 
     /// Begin recording both sides of the QSO to a new MP3 file (RX left, TX
@@ -12929,7 +12933,7 @@ impl Engine {
             self.state.qo100.auto_apply = false;
             warn!(?stop, total_hz = self.qo100_auto.run.total_hz, "QO-100 auto-correct disarmed");
             let _ = self.event_tx.send(RadioEvent::Notice(Some(stop.notice().to_string())));
-            let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+            self.emit_state();
             return;
         }
 
@@ -14761,7 +14765,7 @@ impl Engine {
             self.rot_manual = None;
         }
         self.update_tuning();
-        let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+        self.emit_state();
         self.poll_sat_track();
     }
 
@@ -15865,7 +15869,7 @@ impl Engine {
             self.want_antenna.1 = Some(name);
         }
         if before != (self.state.antenna_rx.clone(), self.state.antenna_tx.clone()) {
-            let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+            self.emit_state();
         }
     }
 
@@ -16546,7 +16550,7 @@ impl Engine {
         self.state.band = Band::containing(hz);
         self.keep_vfo_in_span();
         self.update_tuning();
-        let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+        self.emit_state();
     }
 
     fn poll_scanner(&mut self) {
@@ -17106,8 +17110,30 @@ impl Engine {
         let _ = self.event_tx.send(RadioEvent::Notice(None));
     }
 
+    /// States queued for a window that is not reading them before the engine stops.
+    const STATE_BACKLOG: usize = 256;
+
+    /// The radio's state to the window. A minimised window draws nothing and so takes
+    /// none of its events, and every state queued meanwhile is a copy of the whole radio:
+    /// overnight that was gigabytes, and a hung window for the catch-up when it was opened.
+    /// A state is a snapshot, so past a backlog only the newest matters, and
+    /// [`Self::catch_up_state`] sends it once the window reads again.
     fn emit_state(&self) {
+        if self.event_tx.len() >= Self::STATE_BACKLOG {
+            self.state_skipped.store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        self.state_skipped.store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+    }
+
+    /// The newest state, if one was held back while the window was not reading.
+    fn catch_up_state(&self) {
+        if self.state_skipped.load(std::sync::atomic::Ordering::Relaxed)
+            && self.event_tx.len() < Self::STATE_BACKLOG / 2
+        {
+            self.emit_state();
+        }
     }
 
     /// Tune + set mode/filter from a band-stack entry or memory channel.
@@ -17228,7 +17254,7 @@ impl Engine {
             self.want_antenna.1 = Some(name);
         }
         if before != (self.state.antenna_rx.clone(), self.state.antenna_tx.clone()) {
-            let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+            self.emit_state();
         }
     }
 
@@ -17255,7 +17281,7 @@ impl Engine {
         // A port the session remembered may only now be one this radio offers.
         self.restore_antennas();
         self.follow_band_antenna(self.state.band);
-        let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+        self.emit_state();
     }
 
     /// Re-publish the receiving antenna when the radio has since said
@@ -17293,7 +17319,7 @@ impl Engine {
             state_changed = true;
         }
         if state_changed {
-            let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+            self.emit_state();
         }
     }
 
@@ -17326,7 +17352,7 @@ impl Engine {
         let now = self.source.current_gains();
         if now != self.state.gains {
             self.state.gains = now;
-            let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+            self.emit_state();
         }
     }
 
@@ -17730,7 +17756,7 @@ impl Engine {
             }
             self.session = Some(now);
         }
-        let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+        self.emit_state();
     }
 
     /// Write the memory list out, and say so on screen if it could not be
@@ -17922,7 +17948,7 @@ impl Engine {
         self.sync_digi_mode();
         if was_recording {
             // Reflect the auto-stop to clients (this path doesn't run `apply`).
-            let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+            self.emit_state();
         }
     }
 
@@ -18563,7 +18589,7 @@ impl Engine {
 
         info!(source = %self.source.describe(), audio_mode = self.audio_mode, "radio source swapped at runtime");
         let _ = self.event_tx.send(RadioEvent::Capabilities(self.caps.clone()));
-        let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+        self.emit_state();
         // Surface any open warning (radio audio unavailable, …) and any config
         // file reset to defaults by the reload, or clear a stale notice.
         let mut notes: Vec<String> = self.source.open_status().into_iter().collect();
@@ -18626,7 +18652,7 @@ impl Engine {
             let _ = self.source.set_control_mode(self.control_mode());
             self.push_control_filter();
         }
-        let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+        self.emit_state();
     }
 
     /// Tells the RDS decoder to forget its station when the dial has moved far
@@ -19991,7 +20017,7 @@ impl Engine {
                 self.voice.stop_play();
             }
         }
-        let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+        self.emit_state();
         self.emit_voice_status();
     }
 
@@ -20020,7 +20046,7 @@ impl Engine {
         } else if self.state.tx.ptt {
             self.state.tx.ptt = false;
             self.sync_tx_state();
-            let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+            self.emit_state();
         }
     }
 
@@ -20548,7 +20574,7 @@ impl Engine {
             if let Some(d) = self.digi.as_mut() {
                 d.on_burst_done();
             }
-            let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+            self.emit_state();
             self.emit_digi_status();
         }
         Ok(())
@@ -20723,7 +20749,7 @@ impl Engine {
             if let Some(d) = self.digi.as_mut() {
                 d.on_burst_done();
             }
-            let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+            self.emit_state();
             self.emit_digi_status();
         }
         Ok(())
@@ -21041,7 +21067,7 @@ impl Engine {
         let _ = self
             .event_tx
             .send(RadioEvent::Notice(Some(format!("{why} — back to {:.6} MHz", good / 1e6))));
-        let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+        self.emit_state();
     }
 }
 
