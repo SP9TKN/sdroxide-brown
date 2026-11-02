@@ -37,9 +37,11 @@ const KNOWN_REFRESH: Duration = Duration::from_secs(600);
 /// On a known channel, or a carrier proved that long, the analog audio is not played until
 /// this long passes without a single proof point. A fade, a data burst or an encrypted call
 /// the decoder cannot speak for used to hand the carrier to analog after a second or so, and
-/// the buzz played to its end; a known channel that runs this long with no proof at all is
-/// analog after all, and is forgotten.
-const KNOWN_CAP: usize = 10 * RATE_HZ as usize;
+/// the buzz played to its end.
+const KNOWN_CAP: usize = 3 * RATE_HZ as usize;
+/// A known channel that runs this long with no proof at all is analog after all, and is
+/// forgotten. Longer than `KNOWN_CAP`, so a long data burst does not make it new again.
+const KNOWN_FORGET: usize = 10 * RATE_HZ as usize;
 /// The known channels, next to `dsd-log.txt`: one `<Hz> <unix seconds>` a line.
 const KNOWN_FILE: &str = "dsd-known.txt";
 
@@ -285,11 +287,11 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
         proved_here |= proved && carrier;
         let mhz = freq as f64 / 1e6;
         // A known channel with no proof at all for so long is analog after all.
-        if carrier && start_known && !proved_here && quiet >= KNOWN_CAP {
+        if carrier && start_known && !proved_here && quiet >= KNOWN_FORGET {
             start_known = false;
             if known.remove(&freq).is_some() {
                 save_known(&dir, &known);
-                log_line(&dir, &format!("{mhz:.4} no proof in {} s of carrier: analog, no longer known digital", KNOWN_CAP / RATE_HZ as usize));
+                log_line(&dir, &format!("{mhz:.4} no proof in {} s of carrier: analog, no longer known digital", KNOWN_FORGET / RATE_HZ as usize));
             }
         }
         // A carrier on a known channel, or one proved for a while, stays digital (speech or
