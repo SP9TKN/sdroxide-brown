@@ -2657,6 +2657,12 @@ impl TxChain {
 /// The audio is copied out rather than left borrowed from the chain because a
 /// digital-voice mode may replace it wholesale, and deciding that needs the
 /// digi engine — which would otherwise be borrowed against the chain.
+/// The aviation voice bands, VHF and the UHF military one: an AM receiver there hears speech
+/// sent in 300-2500 Hz, and below that only the cockpit's engine.
+fn in_air_band(hz: f64) -> bool {
+    (108.0e6..=137.0e6).contains(&hz) || (225.0e6..=400.0e6).contains(&hz)
+}
+
 fn run_chain_block(
     chain: &mut RxChain,
     rx: &RxState,
@@ -6350,7 +6356,11 @@ impl Engine {
         // station with an attached receiver painting the picture has no main at
         // all — so returning here skipped the one thing that had to happen and
         // the digital modes heard silence. See the note on `finish_audio`.
+        let air = in_air_band(self.state.rx_freq_hz());
         if let Some(main) = self.main.as_mut() {
+            if let Some(d) = main.demod.as_mut() {
+                d.set_speech_band(air);
+            }
             // Four disjoint fields, so the chain's own borrow and the buffers
             // its output is copied into can be live at once.
             run_chain_block(

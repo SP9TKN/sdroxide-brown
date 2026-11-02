@@ -45,6 +45,11 @@ pub trait Demodulator: Send {
         None
     }
 
+    /// Aviation voice only: the caller says so for a channel in an air band, and an AM demod
+    /// then takes out what lies below the 300-2500 Hz ICAO asks of a transmitter, which from a
+    /// cockpit is the engine. Nothing for every other demod.
+    fn set_speech_band(&mut self, _on: bool) {}
+
     /// Append the stereo *difference* (L−R)/2 matching one-for-one the samples
     /// the last [`Self::process`] call appended, and report whether this demod
     /// produced any. `false` (the default) means mono: `out` is untouched and
@@ -555,6 +560,16 @@ impl ComplexDcBlock {
     }
 }
 
+/// The aviation voice high-pass of [`AmDemod`] and [`SamDemod`]: the same four sections at the
+/// same corner as NFM's, which leave the voice and put a cockpit's engine rumble (100-250 Hz,
+/// measured on airband recordings) some 20-35 dB down.
+const AIR_HPF_HZ: f64 = 250.0;
+const AIR_HPF_POLES: usize = 4;
+
+fn air_hpf(rate: f64) -> Vec<DcBlock> {
+    (0..AIR_HPF_POLES).map(|_| DcBlock::new(AIR_HPF_HZ, rate)).collect()
+}
+
 /// AM: envelope detector after the band-pass, DC blocked.
 pub struct AmDemod {
     rate: f64,
@@ -562,6 +577,9 @@ pub struct AmDemod {
     dc: DcBlock,
     filtered: Vec<Complex32>,
     power: PowerMeter,
+    /// In an air band: see [`Demodulator::set_speech_band`].
+    air: bool,
+    air_hpf: Vec<DcBlock>,
 }
 
 impl AmDemod {
@@ -572,6 +590,8 @@ impl AmDemod {
             dc: DcBlock::new(20.0, rate),
             filtered: Vec::new(),
             power: PowerMeter::new(),
+            air: false,
+            air_hpf: air_hpf(rate),
         }
     }
 }
@@ -581,7 +601,20 @@ impl Demodulator for AmDemod {
         self.filtered.clear();
         self.fir.process(iq, &mut self.filtered);
         self.power.update(&self.filtered);
+        let start = out.len();
         out.extend(self.filtered.iter().map(|z| self.dc.run(z.norm())));
+        if self.air {
+            for s in &mut out[start..] {
+                *s = self.air_hpf.iter_mut().fold(*s, |v, hp| hp.run(v));
+            }
+        }
+    }
+
+    fn set_speech_band(&mut self, on: bool) {
+        if on != self.air {
+            self.air = on;
+            self.air_hpf = air_hpf(self.rate);
+        }
     }
 
     fn carrier_samples(&self) -> Option<&[Complex32]> {
@@ -614,6 +647,9 @@ pub struct SamDemod {
     max_freq: f64,
     filtered: Vec<Complex32>,
     power: PowerMeter,
+    /// In an air band: see [`Demodulator::set_speech_band`].
+    air: bool,
+    air_hpf: Vec<DcBlock>,
 }
 
 impl SamDemod {
@@ -631,6 +667,8 @@ impl SamDemod {
             max_freq: std::f64::consts::TAU * 1_000.0 / rate,
             filtered: Vec::new(),
             power: PowerMeter::new(),
+            air: false,
+            air_hpf: air_hpf(rate),
         }
     }
 }
@@ -648,7 +686,15 @@ impl Demodulator for SamDemod {
             self.freq = (self.freq + self.beta * err).clamp(-self.max_freq, self.max_freq);
             self.phase += self.freq + self.alpha * err;
             self.phase %= std::f64::consts::TAU;
-            out.push(self.dc.run(v.re));
+            let a = self.dc.run(v.re);
+            out.push(if self.air { self.air_hpf.iter_mut().fold(a, |x, hp| hp.run(x)) } else { a });
+        }
+    }
+
+    fn set_speech_band(&mut self, on: bool) {
+        if on != self.air {
+            self.air = on;
+            self.air_hpf = air_hpf(self.rate);
         }
     }
 
