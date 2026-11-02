@@ -206,11 +206,21 @@ fn pump(
             while ep.pending() < in_flight {
                 ep.submit(ep.allocate(xfer_bytes));
             }
-            if let Err(e) = apply(dev, &pending, &mut odd_carry) {
-                // A setting that cannot be applied is worth saying out loud,
-                // but it is not a reason to tear the stream down — the
-                // operator can pick another value.
-                tracing::warn!("RTL-SDR: {e}");
+            // A refusal is tried again, the whole set (each step is idempotent), with the
+            // transfers topped up between tries. Only after that is a setting that cannot be
+            // applied said out loud and left; it is not a reason to tear the stream down.
+            let mut tries = 1;
+            while let Err(e) = apply(dev, &pending, &mut odd_carry) {
+                if tries >= APPLY_TRIES {
+                    tracing::warn!("RTL-SDR: {e}; given up after {tries} tries");
+                    break;
+                }
+                tracing::warn!("RTL-SDR: {e}; trying again ({tries} of {APPLY_TRIES})");
+                tries += 1;
+                std::thread::sleep(APPLY_RETRY_GAP);
+                while ep.pending() < in_flight {
+                    ep.submit(ep.allocate(xfer_bytes));
+                }
             }
             publish_gain(shared, dev);
         }
@@ -297,6 +307,12 @@ fn pump(
 
 /// Publish the gain the tuner actually settled on, so the UI slider can snap to
 /// a value the hardware can produce instead of the one that was requested.
+/// A control write the dongle refused (an "endpoint stalled" now and then) is tried again
+/// this many times before the setting is given up: a retune left half done puts the receiver
+/// in noise that a scanner takes for a transmission, and holds on for ever.
+const APPLY_TRIES: u32 = 5;
+const APPLY_RETRY_GAP: Duration = Duration::from_millis(20);
+
 fn publish_gain(shared: &Arc<Shared>, dev: &Device) {
     let v = dev.effective_gain_db().map(|db| (db * 10.0).round() as i64).unwrap_or(-1);
     shared.effective_gain_tenth_db.store(v, Ordering::Relaxed);
