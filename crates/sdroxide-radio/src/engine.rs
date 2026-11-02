@@ -6074,7 +6074,7 @@ fn engine_thread(
             };
             if let Some(m) = meters {
                 engine.last_s_dbm = m.s_dbm;
-                let _ = engine.event_tx.send(RadioEvent::Meters(m));
+                engine.emit_reading(RadioEvent::Meters(m));
             }
         }
         if now >= next_rds {
@@ -17125,6 +17125,15 @@ impl Engine {
         }
         self.state_skipped.store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = self.event_tx.send(RadioEvent::State(self.state.clone()));
+    }
+
+    /// A reading sent many times a second, the meters: like a state it is a snapshot, and
+    /// each one queued for a window that is not reading takes the room of a whole state.
+    /// Past the backlog it is dropped; the next one finds the window reading again.
+    fn emit_reading(&self, event: RadioEvent) {
+        if self.event_tx.len() < Self::STATE_BACKLOG {
+            let _ = self.event_tx.send(event);
+        }
     }
 
     /// The newest state, if one was held back while the window was not reading.
