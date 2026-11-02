@@ -3677,6 +3677,8 @@ struct Engine {
     rx_leveler: crate::leveler::SpeechLeveler,
     /// A state was held back from a window that was not reading; see `emit_state`.
     state_skipped: std::sync::atomic::AtomicBool,
+    /// The same for the rigctld status; see `emit_rigctld_status`.
+    rigctld_status_skipped: std::sync::atomic::AtomicBool,
     /// Right channel of the main chain, non-empty only while WFM stereo is
     /// decoding and the sub receiver is off — or while the binaural widener
     /// below is placing the passband across the two ears.
@@ -5221,6 +5223,7 @@ fn engine_thread(
         rx_loud_cfg: sdroxide_types::TxEqState::default(),
         rx_leveler: crate::leveler::SpeechLeveler::new(),
         state_skipped: std::sync::atomic::AtomicBool::new(false),
+        rigctld_status_skipped: std::sync::atomic::AtomicBool::new(false),
         binaural: None,
         bin_left: Vec::new(),
         speech_duck: 1.0,
@@ -14086,7 +14089,15 @@ impl Engine {
         self.emit_rigctld_status();
     }
 
+    /// Sent whenever a client comes or goes, which a panel that connects for every poll does a
+    /// dozen times a second: past the backlog of a window that is not reading it is held back,
+    /// and [`Self::catch_up_state`] sends the newest.
     fn emit_rigctld_status(&self) {
+        if self.event_tx.len() >= Self::STATE_BACKLOG {
+            self.rigctld_status_skipped.store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        self.rigctld_status_skipped.store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = self.event_tx.send(RadioEvent::RigctldStatus {
             running: self.rigctld.is_some(),
             addr: self
@@ -17136,12 +17147,18 @@ impl Engine {
         }
     }
 
-    /// The newest state, if one was held back while the window was not reading.
+    /// The newest state, if one was held back while the window was not reading, and the
+    /// newest rigctld status likewise.
     fn catch_up_state(&self) {
         if self.state_skipped.load(std::sync::atomic::Ordering::Relaxed)
             && self.event_tx.len() < Self::STATE_BACKLOG / 2
         {
             self.emit_state();
+        }
+        if self.rigctld_status_skipped.load(std::sync::atomic::Ordering::Relaxed)
+            && self.event_tx.len() < Self::STATE_BACKLOG / 2
+        {
+            self.emit_rigctld_status();
         }
     }
 
