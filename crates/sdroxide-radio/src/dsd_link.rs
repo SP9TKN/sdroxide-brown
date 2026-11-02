@@ -34,13 +34,14 @@ const KNOWN_AFTER: usize = 2 * RATE_HZ as usize;
 const KNOWN_FOR: Duration = Duration::from_secs(24 * 3600);
 /// How often a known channel's time is written down again while it keeps being heard.
 const KNOWN_REFRESH: Duration = Duration::from_secs(600);
-/// On a known channel, or a carrier proved that long, the analog audio is not played until
-/// this long passes without a single proof point. A fade, a data burst or an encrypted call
-/// the decoder cannot speak for used to hand the carrier to analog after a second or so, and
-/// the buzz played to its end.
+/// A carrier on a known channel with no trace of digital yet gets its analog audio after this
+/// long. A data burst or the start of a call the decoder has not caught up with used to hand
+/// the carrier to analog after a second or so, and the buzz played to its end.
 const KNOWN_CAP: usize = 3 * RATE_HZ as usize;
-/// A known channel that runs this long with no proof at all is analog after all, and is
-/// forgotten. Longer than `KNOWN_CAP`, so a long data burst does not make it new again.
+/// A carrier proved digital for `KNOWN_AFTER` rides out any gap without proof shorter than this:
+/// a station does not turn analog mid-over, and a fade or an encrypted stretch let the buzz in
+/// mid-call after `KNOWN_CAP`. Also how long a known channel runs with no proof at all before
+/// it is taken for analog after all and forgotten.
 const KNOWN_FORGET: usize = 10 * RATE_HZ as usize;
 /// The known channels, next to `dsd-log.txt`: one `<Hz> <unix seconds>` a line.
 const KNOWN_FILE: &str = "dsd-known.txt";
@@ -294,9 +295,16 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
                 log_line(&dir, &format!("{mhz:.4} no proof in {} s of carrier: analog, no longer known digital", KNOWN_FORGET / RATE_HZ as usize));
             }
         }
-        // A carrier on a known channel, or one proved for a while, stays digital (speech or
-        // silence) through anything short of KNOWN_CAP without a proof.
-        let hold = if start_known || digital_samples >= KNOWN_AFTER { KNOWN_CAP } else { 0 };
+        // A carrier proved for a while stays digital (speech or silence) through gaps short of
+        // KNOWN_FORGET; one on a known channel with no such trace through KNOWN_CAP; any other
+        // goes to analog as soon as the decoder's own proof runs out.
+        let hold = if digital_samples >= KNOWN_AFTER {
+            KNOWN_FORGET
+        } else if start_known {
+            KNOWN_CAP
+        } else {
+            0
+        };
         let digital = proved || (carrier && quiet < hold);
         let was = shared.digital.swap(digital, Ordering::Relaxed);
         // Only proved time counts: a chance proof held on by the hold is not a call.
