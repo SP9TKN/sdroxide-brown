@@ -10,7 +10,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use crossbeam_channel::{Sender, TrySendError, bounded};
 use sdroxide_dsd::{Presence, RATE_HZ, Receiver, Status};
@@ -27,21 +27,44 @@ const INPUT_GAIN: f32 = 38_000.0;
 const SHUT_ZEROS: usize = 1_200;
 /// Blocks queued for the decoder before the newest are dropped.
 const QUEUE_BLOCKS: usize = 64;
-/// Without a new proof, a carrier proved digital stays digital this long. A station
-/// does not turn analog mid-over, but a fade stops the proofs for a second or two.
-const STICKY: usize = 4 * RATE_HZ as usize;
-/// ...but only once the carrier has been proved digital this long: a chance proof on an
-/// analog carrier keeps no more than the decoder's own second.
-const STICKY_AFTER: usize = 2 * RATE_HZ as usize;
-/// A carrier that begins on a frequency known to be digital waits this long for its
-/// first proof before it is taken for analog. The scanner joins calls in the middle,
-/// where a voice superframe carries its sync only every 360 ms.
-const KNOWN_WAIT: usize = RATE_HZ as usize * 3 / 2;
-/// Digital this long within one carrier makes a frequency known to be digital: a
-/// call, not a chance proof on an analog channel...
+/// Digital this long within one carrier makes a frequency known to be digital: a call,
+/// not a chance proof on an analog channel (those give the decoder's own second at most)...
 const KNOWN_AFTER: usize = 2 * RATE_HZ as usize;
-/// ...for this long after it was last heard so.
-const KNOWN_FOR: Duration = Duration::from_secs(600);
+/// ...for this long after it was last heard so, kept across restarts in `KNOWN_FILE`.
+const KNOWN_FOR: Duration = Duration::from_secs(24 * 3600);
+/// How often a known channel's time is written down again while it keeps being heard.
+const KNOWN_REFRESH: Duration = Duration::from_secs(600);
+/// On a known channel, or a carrier proved that long, the analog audio is not played until
+/// this long passes without a single proof point. A fade, a data burst or an encrypted call
+/// the decoder cannot speak for used to hand the carrier to analog after a second or so, and
+/// the buzz played to its end; a known channel that runs this long with no proof at all is
+/// analog after all, and is forgotten.
+const KNOWN_CAP: usize = 10 * RATE_HZ as usize;
+/// The known channels, next to `dsd-log.txt`: one `<Hz> <unix seconds>` a line.
+const KNOWN_FILE: &str = "dsd-known.txt";
+
+fn load_known(dir: &Option<PathBuf>) -> HashMap<u64, SystemTime> {
+    let Some(d) = dir else { return HashMap::new() };
+    let Ok(text) = std::fs::read_to_string(d.join(KNOWN_FILE)) else { return HashMap::new() };
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let hz = f.next()?.parse().ok()?;
+            let secs: u64 = f.next()?.parse().ok()?;
+            Some((hz, SystemTime::UNIX_EPOCH + Duration::from_secs(secs)))
+        })
+        .filter(|(_, t)| t.elapsed().is_ok_and(|e| e < KNOWN_FOR))
+        .collect()
+}
+
+fn save_known(dir: &Option<PathBuf>, known: &HashMap<u64, SystemTime>) {
+    let Some(d) = dir else { return };
+    let text: String = known
+        .iter()
+        .map(|(hz, t)| format!("{hz} {}\n", t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())))
+        .collect();
+    let _ = std::fs::write(d.join(KNOWN_FILE), text);
+}
 
 #[derive(Default)]
 struct Shared {
@@ -231,7 +254,7 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
     let mut proved_here = false;
     // Frequencies that carried a digital call lately, and whether this carrier
     // began on one.
-    let mut known: HashMap<u64, Instant> = HashMap::new();
+    let mut known = load_known(&dir);
     let mut start_known = false;
     while let Ok(block) = rx.recv() {
         if shared.forget.swap(false, Ordering::Relaxed) {
@@ -247,7 +270,7 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
             quiet = 0;
             digital_samples = 0;
             proved_here = false;
-            start_known = known.get(&freq).is_some_and(|t| t.elapsed() < KNOWN_FOR);
+            start_known = known.get(&freq).is_some_and(|t| t.elapsed().is_ok_and(|e| e < KNOWN_FOR));
         } else if !carrier {
             start_known = false;
             proved_here = false;
@@ -260,26 +283,29 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
         quiet = if done.proofs > 0 { 0 } else { quiet + block.len() };
         let proved = presence.update(block.len(), done.proofs);
         proved_here |= proved && carrier;
-        // Proved once, a carrier stays digital through a short starvation of the
-        // checks; a carrier on a frequency known to be digital starts so, while its
-        // first proof is awaited. The buzz played in every such gap before.
-        let hold = if digital_samples >= STICKY_AFTER {
-            STICKY
-        } else if start_known {
-            KNOWN_WAIT
-        } else {
-            0
-        };
-        let digital = proved || (carrier && quiet < hold);
-        let was = shared.digital.swap(digital, Ordering::Relaxed);
-        // Only proved time counts: a chance proof held on by STICKY is not a call.
-        if proved && carrier {
-            digital_samples += block.len();
-            if digital_samples >= KNOWN_AFTER {
-                known.insert(freq, Instant::now());
+        let mhz = freq as f64 / 1e6;
+        // A known channel with no proof at all for so long is analog after all.
+        if carrier && start_known && !proved_here && quiet >= KNOWN_CAP {
+            start_known = false;
+            if known.remove(&freq).is_some() {
+                save_known(&dir, &known);
+                log_line(&dir, &format!("{mhz:.4} no proof in {} s of carrier: analog, no longer known digital", KNOWN_CAP / RATE_HZ as usize));
             }
         }
-        let mhz = freq as f64 / 1e6;
+        // A carrier on a known channel, or one proved for a while, stays digital (speech or
+        // silence) through anything short of KNOWN_CAP without a proof.
+        let hold = if start_known || digital_samples >= KNOWN_AFTER { KNOWN_CAP } else { 0 };
+        let digital = proved || (carrier && quiet < hold);
+        let was = shared.digital.swap(digital, Ordering::Relaxed);
+        // Only proved time counts: a chance proof held on by the hold is not a call.
+        if proved && carrier {
+            digital_samples += block.len();
+            let stale = known.get(&freq).is_none_or(|t| t.elapsed().map_or(true, |e| e >= KNOWN_REFRESH));
+            if digital_samples >= KNOWN_AFTER && stale {
+                known.insert(freq, SystemTime::now());
+                save_known(&dir, &known);
+            }
+        }
         let ms = carrier_samples * 1000 / RATE_HZ as usize;
         if digital != was && (digital || carrier) {
             let what = if !digital {
