@@ -855,6 +855,10 @@ struct RxChain {
     nr2: Nr2,
     /// Neural (RNNoise) noise reduction.
     nnr: NeuralNr,
+    /// Airband AM's gaps between words turned down; see `gap_gate`.
+    gap: crate::gap_gate::GapGate,
+    /// Whether the receiver is in an air band, said by the engine every block.
+    air: bool,
     /// Speech detection for the scanner's voice gate, on the demodulator's own
     /// audio — ahead of the AGC, the notch, the noise reduction and the
     /// squelch, because a voice is a property of what arrived and not of what
@@ -916,6 +920,8 @@ impl RxChain {
             sbnr: SpecBleachNr::new(),
             nr2: Nr2::new(),
             nnr: NeuralNr::new(),
+            gap: crate::gap_gate::GapGate::new(),
+            air: false,
             voice: SpeechDetector::new(48_000.0),
             voice_armed: false,
             dfnr: None,
@@ -1221,6 +1227,14 @@ impl RxChain {
             for s in &mut self.audio_buf {
                 *s = (*s * g).clamp(-1.0, 1.0);
             }
+        }
+        // What is left between the words of an airband transmission goes down too, behind
+        // the noise reduction and ahead of the recorder's tap.
+        if self.air && matches!(self.mode, Mode::Am | Mode::Sam) {
+            self.gap.set_rate(demod.audio_rate());
+            self.gap.process(&mut self.audio_buf);
+        } else {
+            self.gap.reset();
         }
 
         // Squelch: gate on post-filter (pre-AGC) power, smoothed ~10 ms so
@@ -6361,6 +6375,7 @@ impl Engine {
             if let Some(d) = main.demod.as_mut() {
                 d.set_speech_band(air);
             }
+            main.air = air;
             // Four disjoint fields, so the chain's own borrow and the buffers
             // its output is copied into can be live at once.
             run_chain_block(

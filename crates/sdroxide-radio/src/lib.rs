@@ -10,6 +10,7 @@ pub mod engine;
 mod dsd_link;
 mod dsd_switch;
 mod error;
+mod gap_gate;
 mod image_store;
 pub mod iq_wav;
 mod leveler;
