@@ -3699,6 +3699,10 @@ struct Engine {
     state_skipped: std::sync::atomic::AtomicBool,
     /// The same for the rigctld status; see `emit_rigctld_status`.
     rigctld_status_skipped: std::sync::atomic::AtomicBool,
+    /// The newest spot list and band openings held back from a window that was not reading;
+    /// see `poll_spots`.
+    spots_held: Option<RadioEvent>,
+    openings_held: Option<RadioEvent>,
     /// Right channel of the main chain, non-empty only while WFM stereo is
     /// decoding and the sub receiver is off — or while the binaural widener
     /// below is placing the passband across the two ears.
@@ -5244,6 +5248,8 @@ fn engine_thread(
         rx_leveler: crate::leveler::SpeechLeveler::new(),
         state_skipped: std::sync::atomic::AtomicBool::new(false),
         rigctld_status_skipped: std::sync::atomic::AtomicBool::new(false),
+        spots_held: None,
+        openings_held: None,
         binaural: None,
         bin_left: Vec::new(),
         speech_duck: 1.0,
@@ -15614,6 +15620,16 @@ impl Engine {
         let (rx_freq, mode) = (self.state.rx_freq_hz(), self.state.rx[0].mode);
         self.spots.wavelog_radio(self.state.tx_freq_hz(), rx_freq, mode);
 
+        // A minimised window takes no events, and the feeds do not stop for it: RBN kept
+        // re-sending its whole list of 200 spots, and a window minimised overnight held
+        // thousands of copies. The list and the openings are snapshots, so past the backlog
+        // only the newest of each is kept, and sent here once the window reads again; the RBN
+        // paths are measurements for the propagation map, and past the backlog they go.
+        if self.event_tx.len() < Self::STATE_BACKLOG / 2 {
+            for held in [self.spots_held.take(), self.openings_held.take()].into_iter().flatten() {
+                let _ = self.event_tx.send(held);
+            }
+        }
         for ev in self.spots.poll() {
             let re = match ev {
                 sdroxide_net::NetEvent::Spots(s) => RadioEvent::Spots(s),
@@ -15628,6 +15644,23 @@ impl Engine {
                 sdroxide_net::NetEvent::WavelogProbe(p) => RadioEvent::WavelogProbe(Box::new(p)),
                 sdroxide_net::NetEvent::WavelogBatch(b) => RadioEvent::WavelogBatch(Box::new(b)),
             };
+            let backlog = self.event_tx.len() >= Self::STATE_BACKLOG;
+            if matches!(re, RadioEvent::Spots(_)) {
+                // A list sent now makes any older one still held stale.
+                self.spots_held = None;
+                if backlog {
+                    self.spots_held = Some(re);
+                    continue;
+                }
+            } else if matches!(re, RadioEvent::BandOpenings(_)) {
+                self.openings_held = None;
+                if backlog {
+                    self.openings_held = Some(re);
+                    continue;
+                }
+            } else if backlog && matches!(re, RadioEvent::PropPaths(_)) {
+                continue;
+            }
             let _ = self.event_tx.send(re);
         }
     }
