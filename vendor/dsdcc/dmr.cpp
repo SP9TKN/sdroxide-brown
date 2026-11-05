@@ -20,6 +20,233 @@
 #include "dsd_decoder.h"
 #include "dsd_sync.h"
 
+// sdroxide: the error correction of the voice LC header, the terminator and the embedded LC,
+// checked against SM GLI recordings (the RS(12,9) and 5-bit checksums pass on real bursts).
+namespace
+{
+
+// A single error correcting Hamming code given by its parity equations: eq[j] lists the data
+// bits parity bit k+j covers, ended by -1.
+struct HammingCode
+{
+    int k;
+    int np;
+    int eq[5][12];
+};
+
+const HammingCode H_15_11 = {11, 4, {{0, 1, 2, 3, 5, 7, 8, -1}, {1, 2, 3, 4, 6, 8, 9, -1},
+                                     {2, 3, 4, 5, 7, 9, 10, -1}, {0, 1, 2, 4, 6, 7, 10, -1}}};
+const HammingCode H_13_9 = {9, 4, {{0, 1, 3, 5, 6, -1}, {0, 1, 2, 4, 6, 7, -1},
+                                   {0, 1, 2, 3, 5, 7, 8, -1}, {0, 2, 4, 5, 8, -1}}};
+const HammingCode H_16_11 = {11, 5, {{0, 1, 2, 3, 5, 7, 8, -1}, {1, 2, 3, 4, 6, 8, 9, -1},
+                                     {2, 3, 4, 5, 7, 9, 10, -1}, {0, 1, 2, 4, 6, 7, 10, -1},
+                                     {0, 2, 5, 6, 8, 9, 10, -1}}};
+
+int hammingSyndrome(const HammingCode& h, const unsigned char *d)
+{
+    int s = 0;
+    for (int j = 0; j < h.np; j++)
+    {
+        int v = d[h.k + j] & 1;
+        for (int i = 0; h.eq[j][i] >= 0; i++) {
+            v ^= d[h.eq[j][i]] & 1;
+        }
+        s |= v << j;
+    }
+    return s;
+}
+
+int hammingColumn(const HammingCode& h, int pos)
+{
+    if (pos >= h.k) {
+        return 1 << (pos - h.k);
+    }
+    int s = 0;
+    for (int j = 0; j < h.np; j++) {
+        for (int i = 0; h.eq[j][i] >= 0; i++) {
+            if (h.eq[j][i] == pos) {
+                s |= 1 << j;
+            }
+        }
+    }
+    return s;
+}
+
+// 0: no error, 1: one bit corrected in place, -1: more than one error.
+int hammingFix(const HammingCode& h, unsigned char *d)
+{
+    int s = hammingSyndrome(h, d);
+    if (s == 0) {
+        return 0;
+    }
+    for (int pos = 0; pos < h.k + h.np; pos++)
+    {
+        if (hammingColumn(h, pos) == s)
+        {
+            d[pos] ^= 1;
+            return 1;
+        }
+    }
+    return -1;
+}
+
+void packBits(const unsigned char *bits, int nbytes, unsigned char *out)
+{
+    for (int i = 0; i < nbytes; i++)
+    {
+        unsigned char v = 0;
+        for (int b = 0; b < 8; b++) {
+            v = (unsigned char) ((v << 1) | (bits[8 * i + b] & 1));
+        }
+        out[i] = v;
+    }
+}
+
+// BPTC(196,96) of a data burst's 196 info bits, as sent: 12 bytes (9 of LC, 3 of RS parity).
+void bptc196(const unsigned char *info, unsigned char *out12)
+{
+    unsigned char d[196];
+    for (int a = 0; a < 196; a++) {
+        d[a] = info[(a * 181) % 196];
+    }
+    for (int pass = 0; pass < 5; pass++)
+    {
+        bool fixed = false;
+        for (int c = 0; c < 15; c++)
+        {
+            unsigned char col[13];
+            for (int r = 0; r < 13; r++) {
+                col[r] = d[c + 1 + 15 * r];
+            }
+            if (hammingFix(H_13_9, col) == 1)
+            {
+                fixed = true;
+                for (int r = 0; r < 13; r++) {
+                    d[c + 1 + 15 * r] = col[r];
+                }
+            }
+        }
+        for (int r = 0; r < 9; r++) {
+            if (hammingFix(H_15_11, d + r * 15 + 1) == 1) {
+                fixed = true;
+            }
+        }
+        if (!fixed) {
+            break;
+        }
+    }
+    static const int ranges[9][2] = {{4, 11}, {16, 26}, {31, 41}, {46, 56}, {61, 71},
+                                     {76, 86}, {91, 101}, {106, 116}, {121, 131}};
+    unsigned char bits[96];
+    int n = 0;
+    for (int r = 0; r < 9; r++) {
+        for (int a = ranges[r][0]; a <= ranges[r][1]; a++) {
+            bits[n++] = d[a];
+        }
+    }
+    packBits(bits, 12, out12);
+}
+
+unsigned char gfMul(unsigned char a, unsigned char b)
+{
+    static unsigned char gfExp[512];
+    static unsigned char gfLog[256];
+    static bool ready = false;
+    if (!ready)
+    {
+        unsigned int v = 1;
+        for (int i = 0; i < 255; i++)
+        {
+            gfExp[i] = (unsigned char) v;
+            gfLog[v] = (unsigned char) i;
+            v <<= 1;
+            if (v & 0x100) {
+                v ^= 0x11D;
+            }
+        }
+        for (int i = 255; i < 512; i++) {
+            gfExp[i] = gfExp[i - 255];
+        }
+        ready = true;
+    }
+    if (a == 0 || b == 0) {
+        return 0;
+    }
+    return gfExp[gfLog[a] + gfLog[b]];
+}
+
+// RS(12,9) over GF(256): all three syndromes zero. The parity bytes come masked by the burst's
+// data type (0x96 header, 0x99 terminator).
+bool rs129Check(const unsigned char *lc12, unsigned char mask)
+{
+    unsigned char by[12];
+    memcpy(by, lc12, 12);
+    by[9] ^= mask;
+    by[10] ^= mask;
+    by[11] ^= mask;
+    unsigned char root = 1;
+    for (int j = 1; j <= 3; j++)
+    {
+        root = gfMul(root, 2);
+        unsigned char acc = 0;
+        for (int i = 0; i < 12; i++) {
+            acc = gfMul(acc, root) ^ by[i];
+        }
+        if (acc != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The embedded LC of a voice superframe's bursts B to E: 4 x 32 bits as sent -> 9 bytes of LC.
+bool embeddedLC(const unsigned char *raw, unsigned char *lc9)
+{
+    unsigned char d[128];
+    int b = 0;
+    for (int a = 0; a < 128; a++)
+    {
+        d[b] = raw[a];
+        b += 16;
+        if (b > 127) {
+            b -= 127;
+        }
+    }
+    for (int a = 0; a < 112; a += 16) {
+        if (hammingFix(H_16_11, d + a) < 0) {
+            return false;
+        }
+    }
+    for (int a = 0; a < 16; a++)
+    {
+        int p = 0;
+        for (int r = 0; r < 8; r++) {
+            p ^= d[a + 16 * r];
+        }
+        if (p) {
+            return false;
+        }
+    }
+    unsigned char bits[72];
+    int n = 0;
+    for (int a = 0; a < 11; a++) bits[n++] = d[a];
+    for (int a = 16; a < 27; a++) bits[n++] = d[a];
+    for (int a = 32; a < 42; a++) bits[n++] = d[a];
+    for (int a = 48; a < 58; a++) bits[n++] = d[a];
+    for (int a = 64; a < 74; a++) bits[n++] = d[a];
+    for (int a = 80; a < 90; a++) bits[n++] = d[a];
+    for (int a = 96; a < 106; a++) bits[n++] = d[a];
+    packBits(bits, 9, lc9);
+    unsigned int crc = (d[42] << 4) | (d[58] << 3) | (d[74] << 2) | (d[90] << 1) | d[106];
+    unsigned int sum = 0;
+    for (int i = 0; i < 9; i++) {
+        sum += lc9[i];
+    }
+    return (sum % 31) == crc;
+}
+
+} // namespace
+
 namespace DSDcc
 {
 
@@ -162,6 +389,8 @@ DSDDMR::DSDDMR(DSDDecoder *dsdDecoder) :
     memset(m_voice2EmbSigRawBits, 0, 16*8);
     memset(m_syncDibits, 0, 24);
     memset(m_mbeDVFrame, 0, 9);
+    memset(m_dataInfoBits, 0, 196);
+    m_burstsNoSync = 0;
 }
 
 DSDDMR::~DSDDMR()
@@ -172,6 +401,7 @@ void DSDDMR::initData()
 {
 //    std::cerr << "DSDDMR::initData" << std::endl;
     m_burstType = DSDDMRBaseStation;
+    m_continuation = false; // found by the sync search: the slot comes from the CACH
     processDataFirstHalf(90+1);
 }
 
@@ -186,6 +416,7 @@ void DSDDMR::initVoice()
 {
 //    std::cerr << "DSDDMR::initVoice" << std::endl;
     m_burstType = DSDDMRBaseStation;
+    m_continuation = false; // found by the sync search: the slot comes from the CACH
     processVoiceFirstHalf(90+1);
 }
 
@@ -212,70 +443,20 @@ void DSDDMR::processData()
 
     if (m_symbolIndex == IN_DIBITS(DMR_TS_LEN) - 1) // last dibit
     {
-        if (m_slot == DSDDMRSlot1)
+        // sdroxide: a data burst (a terminator at the end of a call) ends any voice in its slot.
+        if ((m_slot == DSDDMRSlot1) && (m_voice1FrameCount < DMR_VOX_SUPERFRAME_LEN))
         {
-            if (m_voice1FrameCount < DMR_VOX_SUPERFRAME_LEN) // continuation expected on slot + 2
-            {
-                std::cerr << "DSDDMR::processData: error: remaining voice in slot1" << std::endl;
-
-                if (m_voice2FrameCount < DMR_VOX_SUPERFRAME_LEN)
-                {
-                    m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRvoice; // voice continuation in slot 2
-                    m_continuation = true;
-                }
-                else
-                {
-                    m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRsyncOrSkip; // sync lookup or skip in slot 2
-                    m_continuation = false; // TODO: true or false?
-                }
-            }
-            else
-            {
-                if (m_voice2FrameCount < DMR_VOX_SUPERFRAME_LEN)
-                {
-                    m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRvoice; // voice continuation in slot 2
-                    m_continuation = true;
-                }
-                else
-                {
-                    m_dsdDecoder->resetFrameSync(); // back to sync
-                    m_continuation = false;
-                }
-            }
+            m_voice1FrameCount = DMR_VOX_SUPERFRAME_LEN;
+            m_dsdDecoder->m_voice1On = false;
         }
-        else if (m_slot == DSDDMRSlot2)
+        else if ((m_slot == DSDDMRSlot2) && (m_voice2FrameCount < DMR_VOX_SUPERFRAME_LEN))
         {
-            if (m_voice2FrameCount < DMR_VOX_SUPERFRAME_LEN) // continuation expected on slot + 2
-            {
-                std::cerr << "DSDDMR::processData: error: remaining voice in slot2" << std::endl;
-
-                if (m_voice1FrameCount < DMR_VOX_SUPERFRAME_LEN)
-                {
-                    m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRvoice; // voice continuation in slot 1
-                    m_continuation = true;
-                }
-                else
-                {
-                    m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRsyncOrSkip; // sync lookup or skip in slot 1
-                    m_continuation = false; // TODO: true or false?
-                }
-            }
-            else
-            {
-                if (m_voice1FrameCount < DMR_VOX_SUPERFRAME_LEN)
-                {
-                    m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRvoice; // voice continuation in slot 1
-                    m_continuation = true;
-                }
-                else
-                {
-                    m_dsdDecoder->resetFrameSync(); // back to sync
-                    m_continuation = false;
-                }
-            }
+            m_voice2FrameCount = DMR_VOX_SUPERFRAME_LEN;
+            m_dsdDecoder->m_voice2On = false;
         }
 
         m_symbolIndex = 0;
+        burstDone();
     }
     else
     {
@@ -283,6 +464,35 @@ void DSDDMR::processData()
     }
 
     m_cachSymbolIndex++; // last dibit counts
+}
+
+// sdroxide: what the next burst, of the other slot, is taken for. One with a voice superframe
+// going on is voice; any other is searched for a sync (voice sync = a new superframe, data sync =
+// data or a terminator). The grid is only given up after 12 bursts (360 ms) without a sync or a
+// valid EMB. DSDcc went back to the sync search after every superframe and whenever the other
+// slot had nothing, and lost the superframes it then did not find again in time.
+void DSDDMR::burstDone()
+{
+    if ((m_slot == DSDDMRSlotUndefined) || (m_burstsNoSync > 12))
+    {
+        m_voice1FrameCount = DMR_VOX_SUPERFRAME_LEN;
+        m_voice2FrameCount = DMR_VOX_SUPERFRAME_LEN;
+        m_dsdDecoder->m_voice1On = false;
+        m_dsdDecoder->m_voice2On = false;
+        m_burstsNoSync = 0;
+        m_continuation = false;
+        m_dsdDecoder->resetFrameSync();
+        return;
+    }
+
+    unsigned int nextCount = (m_slot == DSDDMRSlot1) ? m_voice2FrameCount : m_voice1FrameCount;
+    m_continuation = true; // the next burst's slot is the other one, whatever its CACH says
+
+    if (nextCount < DMR_VOX_SUPERFRAME_LEN) {
+        m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRvoice;
+    } else {
+        m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRsyncOrSkip;
+    }
 }
 
 void DSDDMR::processDataMS()
@@ -320,74 +530,26 @@ void DSDDMR::processVoice()
 
     if (m_symbolIndex == IN_DIBITS(DMR_TS_LEN) - 1) // last dibit
     {
+        // sdroxide: the superframe's count moves on; the next burst is chosen in burstDone().
         if (m_slot == DSDDMRSlot1)
         {
-            m_voice1FrameCount++;
-
-            if (m_voice1FrameCount < DMR_VOX_SUPERFRAME_LEN) // continuation expected on slot + 2
+            if (++m_voice1FrameCount >= DMR_VOX_SUPERFRAME_LEN)
             {
-                if (m_voice2FrameCount < DMR_VOX_SUPERFRAME_LEN)
-                {
-                    m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRvoice; // voice continuation in slot 2
-                    m_continuation = true;
-                }
-                else
-                {
-                    m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRsyncOrSkip; // sync lookup or skip in slot 2
-                    m_continuation = false; // TODO: true or false ?
-                }
-            }
-            else // no super frame on going on this slot
-            {
+                m_voice1FrameCount = DMR_VOX_SUPERFRAME_LEN;
                 m_dsdDecoder->m_voice1On = false;
-
-                if (m_voice2FrameCount < DMR_VOX_SUPERFRAME_LEN)
-                {
-                    m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRvoice; // voice continuation in slot 2
-                    m_continuation = true;
-                }
-                else
-                {
-                    m_dsdDecoder->resetFrameSync(); // back to sync
-                    m_continuation = false;
-                }
             }
         }
         else if (m_slot == DSDDMRSlot2)
         {
-            m_voice2FrameCount++;
-
-            if (m_voice2FrameCount < DMR_VOX_SUPERFRAME_LEN) // continuation expected on slot + 2
+            if (++m_voice2FrameCount >= DMR_VOX_SUPERFRAME_LEN)
             {
-                if (m_voice1FrameCount < DMR_VOX_SUPERFRAME_LEN)
-                {
-                    m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRvoice; // voice continuation in slot 1
-                    m_continuation = true;
-                }
-                else
-                {
-                    m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRsyncOrSkip; // sync lookup or skip in slot 1
-                    m_continuation = false; // TODO: true or false ?
-                }
-            }
-            else
-            {
+                m_voice2FrameCount = DMR_VOX_SUPERFRAME_LEN;
                 m_dsdDecoder->m_voice2On = false;
-
-                if (m_voice1FrameCount < DMR_VOX_SUPERFRAME_LEN)
-                {
-                    m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRvoice; // voice continuation in slot 1
-                    m_continuation = true;
-                }
-                else
-                {
-                    m_dsdDecoder->resetFrameSync(); // back to sync
-                    m_continuation = false;
-                }
             }
         }
 
         m_symbolIndex = 0;
+        burstDone();
     }
     else
     {
@@ -427,11 +589,15 @@ void DSDDMR::processSyncOrSkip()
 
     if (m_symbolIndex == IN_DIBITS(DMR_TS_LEN) - 1) // last dibit
     {
-        // return to voice super frame
-        m_slot = (DSDDMRSlot) (((int) m_slot + 1) % 2); // to keep the slot in the next slot period fake a slot reversal
-        m_continuation = true;
-        m_dsdDecoder->m_fsmState = DSDDecoder::DSDprocessDMRvoice;
+        // sdroxide: no sync in this burst; it was the other slot's, and the grid goes on.
+        if (m_slot == DSDDMRSlot1) {
+            m_slot = DSDDMRSlot2;
+        } else if (m_slot == DSDDMRSlot2) {
+            m_slot = DSDDMRSlot1;
+        }
+        m_burstsNoSync++;
         m_symbolIndex = 0;
+        burstDone();
     }
     else
     {
@@ -493,6 +659,7 @@ void DSDDMR::processDataFirstHalf(unsigned int shiftBack)
     unsigned char *dibit_p = m_dsdDecoder->m_dsdSymbol.getDibitBack(shiftBack);
 
 //    std::cerr << "DSDDMR::processDataFirstHalf" << std::endl;
+    m_burstsNoSync = 0; // only ever called for a sync just found
 
     for (m_symbolIndex = 0; m_symbolIndex < 90; m_symbolIndex++, m_cachSymbolIndex++)
     {
@@ -517,6 +684,7 @@ void DSDDMR::processVoiceFirstHalf(unsigned int shiftBack)
     unsigned char *dibit_p = m_dsdDecoder->m_dsdSymbol.getDibitBack(shiftBack);
 
 //    std::cerr << "DSDDMR::processVoiceFirstHalf" << std::endl;
+    m_burstsNoSync = 0; // only ever called for a sync just found
 
     for (m_symbolIndex = 0; m_symbolIndex < 90; m_symbolIndex++, m_cachSymbolIndex++)
     {
@@ -597,7 +765,10 @@ void DSDDMR::processDataDibit(unsigned char dibit)
     nextPartOff += IN_DIBITS(DMR_DATA_PART_LEN);
     if (m_symbolIndex < nextPartOff)
     {
-        // TODO
+        // sdroxide: kept for the voice LC header / terminator
+        int i = m_symbolIndex - IN_DIBITS(DMR_CACH_LEN);
+        m_dataInfoBits[2*i]     = (dibit >> 1) & 1;
+        m_dataInfoBits[2*i + 1] = dibit & 1;
         return;
     }
 
@@ -637,9 +808,70 @@ void DSDDMR::processDataDibit(unsigned char dibit)
     nextPartOff += IN_DIBITS(DMR_DATA_PART_LEN);
     if (m_symbolIndex < nextPartOff)
     {
-        // TODO
+        // sdroxide: kept for the voice LC header / terminator, read at the burst's last dibit
+        int i = m_symbolIndex - (nextPartOff - IN_DIBITS(DMR_DATA_PART_LEN));
+        m_dataInfoBits[DMR_DATA_PART_LEN + 2*i]     = (dibit >> 1) & 1;
+        m_dataInfoBits[DMR_DATA_PART_LEN + 2*i + 1] = dibit & 1;
+
+        if (m_symbolIndex == nextPartOff - 1) {
+            decodeDataLC();
+        }
         return;
     }
+}
+
+// sdroxide: the talker IDs from a voice LC header or a terminator with LC, which DSDcc left
+// unread: they come at a call's start and end, where the embedded LC needs a whole superframe
+// caught cleanly. The slot type says which of the two it is; when it was not readable both RS
+// masks are tried (a wrong one passes by chance once in 2^24).
+void DSDDMR::decodeDataLC()
+{
+    bool header = (m_dataType == DSDDMRDataVoiceLCHeader);
+    bool terminator = (m_dataType == DSDDMRDataTerminatorWithLC);
+    bool unknown = (m_dataType == DSDDMRDataReserved) || (m_dataType == DSDDMRDataUnknown);
+
+    if (!header && !terminator && !unknown) {
+        return;
+    }
+
+    unsigned char lc[12];
+    bptc196(m_dataInfoBits, lc);
+    bool ok = ((header || unknown) && rs129Check(lc, 0x96))
+            || ((terminator || unknown) && rs129Check(lc, 0x99));
+
+    if (!ok) {
+        return;
+    }
+
+    unsigned char flco = lc[0] & 0x3F;
+
+    if ((flco != 0) && (flco != 3)) { // group or unit to unit voice call only
+        return;
+    }
+
+    DMRAddresses *addresses;
+    char *text;
+
+    if (m_slot == DSDDMRSlot1)
+    {
+        addresses = &m_slot1Addresses;
+        text = m_dsdDecoder->m_state.slot0light;
+    }
+    else if (m_slot == DSDDMRSlot2)
+    {
+        addresses = &m_slot2Addresses;
+        text = m_dsdDecoder->m_state.slot1light;
+    }
+    else
+    {
+        return;
+    }
+
+    addresses->m_group = (flco == 0);
+    addresses->m_target = (lc[3] << 16) | (lc[4] << 8) | lc[5];
+    addresses->m_source = (lc[6] << 16) | (lc[7] << 8) | lc[8];
+    textVoiceEmbeddedSignalling(*addresses, text);
+    m_dsdDecoder->prove(3); // RS(12,9) passed: no chance about it
 }
 
 void DSDDMR::BasicPrivacyXOR(unsigned char *dibit, int index)
@@ -809,9 +1041,13 @@ void DSDDMR::processVoiceDibit(unsigned char dibit)
 
         if (m_symbolIndex == nextPartOff - 1)
         {
+            // sdroxide: a valid EMB says the grid still holds; a broken one counts against it.
             if ((m_slot == DSDDMRSlot1) && (m_voice1FrameCount > 0) && (m_voice1FrameCount < DMR_VOX_SUPERFRAME_LEN))
             {
-                if (processEMB())
+                bool emb = processEMB();
+                m_burstsNoSync = emb ? 0 : m_burstsNoSync + 1;
+
+                if (emb)
                 {
                     if (processVoiceEmbeddedSignalling(m_voice1EmbSig_dibitsIndex, m_voice1EmbSigRawBits, m_voice1EmbSig_OK, m_slot1Addresses))
                     {
@@ -825,7 +1061,10 @@ void DSDDMR::processVoiceDibit(unsigned char dibit)
             }
             else if ((m_slot == DSDDMRSlot2) && (m_voice2FrameCount > 0) && (m_voice2FrameCount < DMR_VOX_SUPERFRAME_LEN))
             {
-                if (processEMB())
+                bool emb = processEMB();
+                m_burstsNoSync = emb ? 0 : m_burstsNoSync + 1;
+
+                if (emb)
                 {
                     if (processVoiceEmbeddedSignalling(m_voice2EmbSig_dibitsIndex, m_voice2EmbSigRawBits, m_voice2EmbSig_OK, m_slot2Addresses))
                     {
@@ -937,6 +1176,8 @@ void DSDDMR::decodeCACH(unsigned char *cachBits)
     if (m_continuation)
     {
         m_slot = (DSDDMRSlot) (((int) m_slot + 1) % 2);
+        // sdroxide: the status text follows the slot too, or the slot type went to the other's
+        m_slotText = (m_slot == DSDDMRSlot1) ? m_dsdDecoder->m_state.slot0light : m_dsdDecoder->m_state.slot1light;
 //        std::cerr << "DSDDMR::decodeCACH: cach: " << " CC:"
 //                << " at: " << m_cachSymbolIndex
 //                << " slot: " << ((int) m_slot) << std::endl;
@@ -1011,6 +1252,7 @@ void DSDDMR::processSlotTypePDU()
     else
     {
         memcpy(&m_slotText[1], "-- UNK", 6);
+        m_dataType = DSDDMRDataUnknown; // sdroxide: not the previous burst's type
 //        std::cerr << "DSDDMR::processSlotTypePDU KO" << std::endl;
     }
 }
@@ -1044,6 +1286,58 @@ bool DSDDMR::processVoiceEmbeddedSignalling(int& voiceEmbSig_dibitsIndex,
         bool& voiceEmbSig_OK,
         DMRAddresses& addresses)
 {
+    // sdroxide: the fragments are collected by the EMB's LCSS (first, two continuations, last)
+    // and the embedded LC decoded with its error correction and its 5-bit checksum. DSDcc gave
+    // up on the superframe at the first wrong bit and never checked the checksum. Here the
+    // index counts fragments and the raw bits are kept as sent.
+    if (m_lcss == FirstLC)
+    {
+        voiceEmbSig_dibitsIndex = 0;
+        voiceEmbSig_OK = true;
+    }
+    else if (m_lcss == SingleLC_FirstCSBK)
+    {
+        return false; // reverse channel or a single burst LC, not part of this one
+    }
+
+    if (!voiceEmbSig_OK || (voiceEmbSig_dibitsIndex < 0) || (voiceEmbSig_dibitsIndex >= 4))
+    {
+        voiceEmbSig_OK = false;
+        return false;
+    }
+
+    for (int i = 0; i < IN_DIBITS(DMR_ES_LEN); i++)
+    {
+        voiceEmbSigRawBits[32*voiceEmbSig_dibitsIndex + 2*i]     = (m_voiceEmbSig_dibits[i] >> 1) & 1;
+        voiceEmbSigRawBits[32*voiceEmbSig_dibitsIndex + 2*i + 1] = m_voiceEmbSig_dibits[i] & 1;
+    }
+
+    voiceEmbSig_dibitsIndex++;
+
+    if (m_lcss != LastLC_CSBK) {
+        return false;
+    }
+
+    voiceEmbSig_OK = false; // the next LC begins with a first fragment
+    unsigned char lc[9];
+
+    if ((voiceEmbSig_dibitsIndex != 4) || !embeddedLC(voiceEmbSigRawBits, lc)) {
+        return false;
+    }
+
+    unsigned char flco = lc[0] & 0x3F;
+
+    if ((flco != 0) && (flco != 3)) { // group or unit to unit voice call only
+        return false;
+    }
+
+    addresses.m_group = (flco == 0);
+    addresses.m_target = (lc[3] << 16) | (lc[4] << 8) | lc[5];
+    addresses.m_source = (lc[6] << 16) | (lc[7] << 8) | lc[8];
+    m_dsdDecoder->prove(3); // Hamming rows, column parity and checksum all passed
+    return true;
+
+#if 0 // DSDcc's own, kept for reference
     if (m_lcss != SingleLC_FirstCSBK) // skip RC
     {
         unsigned char parityCheck = 0;
@@ -1150,6 +1444,7 @@ bool DSDDMR::processVoiceEmbeddedSignalling(int& voiceEmbSig_dibitsIndex,
     }
 
     return false; // no result yet or KO
+#endif
 }
 
 void DSDDMR::storeSymbolDV(unsigned char *mbeFrame, int dibitindex, unsigned char dibit, bool invertDibit)

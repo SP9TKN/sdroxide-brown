@@ -168,6 +168,13 @@ private:
     unsigned int m_voice1FrameCount; //!< current frame count in voice superframe: [0..5] else no superframe on going
     unsigned int m_voice2FrameCount; //!< current frame count in voice superframe: [0..5] else no superframe on going
     unsigned char m_mbeDVFrame[9];
+    // sdroxide: a base station's bursts are followed on their 30 ms grid for as long as syncs or
+    // valid EMBs keep turning up, instead of going back to the sync search after every voice
+    // superframe; voice LC headers and terminators are read for the talker IDs.
+    void burstDone();
+    void decodeDataLC();
+    unsigned char m_dataInfoBits[196];   //!< info bits of the data burst being read, as sent
+    int m_burstsNoSync;                  //!< bursts since the last sync or valid EMB
 
     Hamming_7_4 m_hamming_7_4;
     Golay_20_8 m_golay_20_8;
