@@ -5515,6 +5515,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdroxide-dsd"
+version = "2.2.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "sdroxide-dsp"
 version = "2.2.0"
 dependencies = [
@@ -5841,6 +5848,7 @@ dependencies = [
  "sdroxide-dab",
  "sdroxide-digi",
  "sdroxide-drm",
+ "sdroxide-dsd",
  "sdroxide-dsp",
  "sdroxide-hfdl",
  "sdroxide-ism",

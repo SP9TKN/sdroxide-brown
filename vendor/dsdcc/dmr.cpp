@@ -1176,6 +1176,14 @@ void DSDDMR::decodeCACH(unsigned char *cachBits)
     if (m_continuation)
     {
         m_slot = (DSDDMRSlot) (((int) m_slot + 1) % 2);
+        // sdroxide: a CACH that needs no correction at all outranks the alternation. Following
+        // the grid by alternation alone kept one slot misread on entry (a Hamming(7,4)
+        // miscorrection) for the whole transmission.
+        unsigned char probe[24];
+        memcpy(probe, cachBits, 24);
+        if (m_hamming_7_4.decode(probe) && (memcmp(probe, cachBits, 7) == 0)) {
+            m_slot = (DSDDMRSlot) (cachBits[1] & 1);
+        }
         // sdroxide: the status text follows the slot too, or the slot type went to the other's
         m_slotText = (m_slot == DSDDMRSlot1) ? m_dsdDecoder->m_state.slot0light : m_dsdDecoder->m_state.slot1light;
 //        std::cerr << "DSDDMR::decodeCACH: cach: " << " CC:"
