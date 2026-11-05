@@ -27,6 +27,14 @@ const INPUT_GAIN: f32 = 38_000.0;
 const SHUT_ZEROS: usize = 1_200;
 /// Blocks queued for the decoder before the newest are dropped.
 const QUEUE_BLOCKS: usize = 64;
+/// The start of every carrier the decoder is not given (zeros instead): the squelch opens on
+/// a burst of full-scale noise there, and a chance sync in it put DSDcc into another system's
+/// frame for the rest of the carrier. Two SM GLI carriers that gave no proof in 6 s live and
+/// offline proved DMR within 0.08 s with their first 50 ms left out.
+const CARRIER_SKIP: usize = RATE_HZ as usize / 20;
+/// A decoder that has followed a carrier this long without a single proof, on a channel that
+/// should be digital, went wrong somewhere: it is replaced by a fresh one, once per such gap.
+const RESTART_AFTER: usize = RATE_HZ as usize;
 /// Digital this long within one carrier makes a frequency known to be digital: a call,
 /// not a chance proof on an analog channel (those give the decoder's own second at most)...
 const KNOWN_AFTER: usize = 2 * RATE_HZ as usize;
@@ -91,6 +99,8 @@ pub(crate) struct DsdLink {
     rate: f64,
     scratch: Vec<f32>,
     zeros_left: usize,
+    /// Samples of the current carrier's start still to be left out (`CARRIER_SKIP`).
+    skip_left: usize,
     dump: Option<std::fs::File>,
     dump_dir: Option<PathBuf>,
     was_carrier: bool,
@@ -108,6 +118,7 @@ impl DsdLink {
             rate: 0.0,
             scratch: Vec::new(),
             zeros_left: 0,
+            skip_left: 0,
             dump: None,
             dump_dir: std::env::var_os("SDROXIDE_DSD_DUMP").map(PathBuf::from),
             was_carrier: false,
@@ -145,6 +156,9 @@ impl DsdLink {
         if carrier != self.was_carrier {
             self.was_carrier = carrier;
             self.start_or_stop_dump(carrier, freq_hz);
+            if carrier {
+                self.skip_left = CARRIER_SKIP;
+            }
         }
         // Fed on past the squelch while the channel still counts as digital: time on
         // this side is the only clock the switch has for letting go of it.
@@ -162,9 +176,12 @@ impl DsdLink {
         }
         let block: Vec<i16> = if carrier {
             self.zeros_left = SHUT_ZEROS;
+            let skip = self.skip_left.min(self.scratch.len());
+            self.skip_left -= skip;
             self.scratch
                 .iter()
-                .map(|s| (s * INPUT_GAIN).clamp(-32767.0, 32767.0) as i16)
+                .enumerate()
+                .map(|(i, s)| if i < skip { 0 } else { (s * INPUT_GAIN).clamp(-32767.0, 32767.0) as i16 })
                 .collect()
         } else {
             self.zeros_left = self.zeros_left.saturating_sub(self.scratch.len());
@@ -266,6 +283,7 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
     let mut start_known = false;
     let mut dropped_logged = 0u64;
     let mut since_drop_log = usize::MAX;
+    let mut restarted_in_gap = false;
     while let Ok(block) = rx.recv() {
         if shared.forget.swap(false, Ordering::Relaxed) {
             presence = Presence::default();
@@ -309,6 +327,15 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
         let proved = presence.update(block.len(), done.proofs);
         proved_here |= proved && carrier;
         let mhz = freq as f64 / 1e6;
+        // A second of carrier without a proof where digital is expected: the decoder is stuck
+        // in a wrong frame (offline, a fresh one finds these signals at once), so it goes.
+        if done.proofs > 0 || !carrier {
+            restarted_in_gap = false;
+        } else if (start_known || proved_here) && quiet >= RESTART_AFTER && !restarted_in_gap {
+            decoder = Receiver::new();
+            restarted_in_gap = true;
+            log_line(&dir, &format!("{mhz:.4} decoder restarted after {} ms without proof", quiet * 1000 / RATE_HZ as usize));
+        }
         // A known channel with no proof at all for so long is analog after all.
         if carrier && start_known && !proved_here && quiet >= KNOWN_FORGET {
             start_known = false;
