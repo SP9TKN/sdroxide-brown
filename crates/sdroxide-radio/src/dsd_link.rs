@@ -78,6 +78,8 @@ struct Shared {
     fifo: Mutex<VoiceFifo>,
     /// What to show the operator, when it has changed.
     label: Mutex<Option<Option<String>>>,
+    /// Blocks dropped because the decoder's queue was full, for the log.
+    dropped: AtomicU64,
 }
 
 pub(crate) struct DsdLink {
@@ -174,7 +176,10 @@ impl DsdLink {
         }
         if let Some(tx) = self.worker() {
             match tx.try_send(block) {
-                Ok(()) | Err(TrySendError::Full(_)) => {}
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => {
+                    self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+                }
                 Err(TrySendError::Disconnected(_)) => self.enabled = false,
             }
         }
@@ -259,12 +264,29 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
     // began on one.
     let mut known = load_known(&dir);
     let mut start_known = false;
+    let mut dropped_logged = 0u64;
+    let mut since_drop_log = usize::MAX;
     while let Ok(block) = rx.recv() {
         if shared.forget.swap(false, Ordering::Relaxed) {
             presence = Presence::default();
             held_a.clear();
             held_b.clear();
             carrier_samples = 0;
+            // A fresh decoder for every channel. The old one carried the last channel's state
+            // over: a scanner hop from a busy channel feeds no closing zeros, so it went on
+            // inside whatever frame it had half-found there (analog taken for D-Star or NXDN)
+            // with that channel's levels. Recorded SM GLI data bursts prove DMR within 0.15 s
+            // to a fresh decoder, while live the same bursts went 3 s without a proof and the
+            // known-channel hold then let their buzz through.
+            decoder = Receiver::new();
+        }
+        // At most one line in ten seconds, however long the queue stays full.
+        since_drop_log = since_drop_log.saturating_add(block.len());
+        let dropped = shared.dropped.load(Ordering::Relaxed);
+        if dropped != dropped_logged && since_drop_log >= 10 * RATE_HZ as usize {
+            log_line(&dir, &format!("decoder queue full: {} blocks dropped so far", dropped));
+            dropped_logged = dropped;
+            since_drop_log = 0;
         }
         let carrier = block.iter().any(|s| *s != 0);
         carrier_samples = if carrier { carrier_samples + block.len() } else { 0 };
