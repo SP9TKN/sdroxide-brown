@@ -2177,8 +2177,11 @@ use sdroxide_types::{
 /// `RadioConfig::timeshift_play`, `RadioState::timeshift` and
 /// `Command::SetTimeShift`, each appended last. `PROTO_VERSION` 260 -> 261,
 /// `VERSION_BYTE` 0x50 -> 0x51. A downstream (fork) change.
-pub const PROTO_VERSION: u16 = 261;
-const VERSION_BYTE: u8 = 0x51;
+/// v262: `PlaybackCommand::Hold` appended (a buffer playback held while its
+/// tab is not on show). `PROTO_VERSION` 261 -> 262, `VERSION_BYTE` 0x51 ->
+/// 0x52. A downstream (fork) change.
+pub const PROTO_VERSION: u16 = 262;
+const VERSION_BYTE: u8 = 0x52;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {

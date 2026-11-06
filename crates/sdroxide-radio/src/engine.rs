@@ -3608,6 +3608,13 @@ struct Engine {
     timeshift_cfg: sdroxide_types::TimeShiftConfig,
     ts_sent: TsSent,
     ts_polled: Instant,
+    /// An I/Q buffer playback held while nobody looks at it: the screen says
+    /// its tab is not on show (`ts_ui_hold`), or the frames published for it
+    /// go unfetched (`ts_unwatched` — a minimised window draws nothing). What
+    /// the source was last told is `ts_hold_sent`.
+    ts_ui_hold: bool,
+    ts_unwatched: bool,
+    ts_hold_sent: bool,
     /// The operator's persisted scanner settings. What the scanner is *doing*
     /// lives in `state.scan`, which every client already receives.
     scan_cfg: sdroxide_types::ScannerConfig,
@@ -5228,6 +5235,9 @@ fn engine_thread(
         timeshift_cfg: sdroxide_types::TimeShiftConfig::default(),
         ts_sent: TsSent::default(),
         ts_polled: Instant::now(),
+        ts_ui_hold: false,
+        ts_unwatched: false,
+        ts_hold_sent: false,
         scan_cfg,
         scan: None,
         scan_db: Vec::new(),
@@ -5559,6 +5569,9 @@ fn engine_thread(
     // — see the publish below.
     let mut lane_dropped: u64 = 0;
     let mut dropped_frame = false;
+    // Since when the newest published frame has gone unfetched (buffer
+    // playback only — see `Engine::apply_ts_hold`).
+    let mut ts_unfetched_since: Option<Instant> = None;
     let mut lane_rows: u64 = 0;
     let mut lane_rows_sent: u64 = 0;
     let mut lane_ffts = 0u64;
@@ -5695,6 +5708,20 @@ fn engine_thread(
         engine.poll_reconnect();
         engine.poll_playback();
         engine.poll_timeshift();
+        // A buffer playback whose frames have gone unfetched for a few seconds
+        // has nobody looking at it. Asked here, ahead of the read: a held
+        // source hands out nothing, and the code after an empty read is not
+        // reached.
+        if engine.caps.driver == "timeshift" {
+            if spec_in.consumed() {
+                ts_unfetched_since = None;
+            } else if ts_unfetched_since.is_none() {
+                ts_unfetched_since = Some(Instant::now());
+            }
+            engine.ts_unwatched =
+                ts_unfetched_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(3));
+            engine.apply_ts_hold();
+        }
         stall.mark("other polls");
 
         if engine.tx_active {
@@ -12125,6 +12152,10 @@ impl Engine {
     fn playback_command(&mut self, cmd: PlaybackCommand) {
         match cmd {
             PlaybackCommand::Open { name } => self.start_playback(&name),
+            PlaybackCommand::Hold(h) => {
+                self.ts_ui_hold = h;
+                self.apply_ts_hold();
+            }
             PlaybackCommand::Stop => self.stop_playback(),
             PlaybackCommand::Delete { name } => {
                 if let Err(why) = self.delete_recording(&name) {
@@ -12480,6 +12511,21 @@ impl Engine {
         }
         self.state.timeshift = st;
         self.emit_state();
+    }
+
+    /// Hold or release a buffer playback: held while its tab is not on show or
+    /// nobody fetches what it draws, released the moment either changes. Told
+    /// to the source only on a change; a no-op for every other front end.
+    fn apply_ts_hold(&mut self) {
+        if self.caps.driver != "timeshift" {
+            return;
+        }
+        let want = self.ts_ui_hold || self.ts_unwatched;
+        if want != self.ts_hold_sent
+            && self.source.playback_control(&PlaybackCommand::Hold(want)).is_ok()
+        {
+            self.ts_hold_sent = want;
+        }
     }
 
     /// New settings from the settings page: keep them and start over on them.
@@ -18692,6 +18738,8 @@ impl Engine {
             let _ = self.source.tx_end();
         }
         self.source = source;
+        // A new source starts unheld; the next pass tells it again if need be.
+        self.ts_hold_sent = false;
         // The old front end's pipeline went with it.
         self.center_trail.clear();
         self.stream_center_hz = self.source.center_hz();

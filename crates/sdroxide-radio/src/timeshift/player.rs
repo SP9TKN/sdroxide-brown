@@ -36,6 +36,8 @@ pub struct TimeShiftSource {
     /// The front end's gain when the samples now playing were received.
     gain_db: Option<f32>,
     paused: bool,
+    /// Held while nobody is looking (see `PlaybackCommand::Hold`).
+    held: bool,
     throttle: Throttle,
     pending: Vec<ControlUpdate>,
     scratch: Vec<f32>,
@@ -68,6 +70,7 @@ impl TimeShiftSource {
             mode: None,
             gain_db: None,
             paused: false,
+            held: false,
             throttle: Throttle::new(rate),
             pending: Vec::new(),
             scratch: Vec::new(),
@@ -146,10 +149,14 @@ impl IqSource for TimeShiftSource {
         if !self.pending.is_empty() {
             return Ok(0);
         }
-        if self.paused {
-            buf.fill(Complex32::new(0.0, 0.0));
-            self.throttle.pace(buf.len());
-            return Ok(buf.len());
+        // Paused, or held while nobody is looking: hand out nothing at all. A
+        // stream of silence would cost the whole receive chain — demodulator,
+        // noise reduction, resampler, the decoders — for a picture and a sound
+        // nobody takes; nothing costs only this loop's wait.
+        if self.paused || self.held {
+            std::thread::sleep(Duration::from_millis(50));
+            self.throttle = Throttle::new(self.rate);
+            return Ok(0);
         }
         self.scratch.clear();
         match self.cur.read(buf.len(), &mut self.scratch) {
@@ -221,6 +228,10 @@ impl IqSource for TimeShiftSource {
         match cmd {
             PlaybackCommand::Pause(p) => {
                 self.paused = *p;
+                self.throttle = Throttle::new(self.rate);
+            }
+            PlaybackCommand::Hold(h) => {
+                self.held = *h;
                 self.throttle = Throttle::new(self.rate);
             }
             PlaybackCommand::Seek(secs) => {

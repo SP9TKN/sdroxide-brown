@@ -74,6 +74,8 @@ pub(in crate::app) struct TimeShiftUi {
     drive: RefCell<Option<(PathBuf, Instant, sdroxide_config::disk::DriveInfo)>>,
     /// Settings changed on the page, waiting for `&mut self` to be sent.
     pub(in crate::app) pending: RefCell<Option<TimeShiftConfig>>,
+    /// The hold last asked of this tab's playback (see `set_timeshift_hold`).
+    hold_sent: Option<bool>,
 }
 
 /// `12.3 GB`, `640 MB`.
@@ -103,6 +105,17 @@ fn local(unix: f64, with_date: bool) -> String {
 }
 
 impl SdroxideApp {
+    /// Hold this tab's buffer playback while it is not on show, so it costs
+    /// nothing until it is looked at again, and carries on from the same place
+    /// then. Sent only on a change; a no-op on every other kind of radio.
+    pub(crate) fn set_timeshift_hold(&mut self, hold: bool) {
+        if !self.plays_timeshift() || self.timeshift_ui.hold_sent == Some(hold) {
+            return;
+        }
+        self.timeshift_ui.hold_sent = Some(hold);
+        self.ctrl.send(Command::Playback(PlaybackCommand::Hold(hold)));
+    }
+
     /// Whether this tab plays an I/Q buffer back.
     pub(in crate::app) fn plays_timeshift(&self) -> bool {
         self.radio_cfg.as_ref().is_some_and(|c| c.backend == sdroxide_types::Backend::TimeShift)

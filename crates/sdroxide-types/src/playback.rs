@@ -168,6 +168,11 @@ pub enum PlaybackCommand {
     /// for the file playing back and for one still being written. Appended
     /// last: this enum rides the wire.
     Delete { name: String },
+    /// Hold an I/Q buffer playback where it is, and take nothing from it —
+    /// the screen sends this while the playback's tab is not on show. Not a
+    /// pause the operator sees: releasing it carries on from the same place.
+    /// Appended last: this enum rides the wire.
+    Hold(bool),
 }
 
 /// Where playback is, for the transport bar. `None` on the state when nothing

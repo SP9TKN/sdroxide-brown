@@ -1757,6 +1757,14 @@ impl eframe::App for MultiApp {
         // `strip_row` for why reading the stored panes here would be wrong.
         let shown: Vec<u32> = Self::strip_set(&self.panes, self.tabs[self.focused].id, plan);
         let columns = plan.drawn && pane_tabs.len() > 1;
+        // A buffer playback that is not on show is held: it would otherwise
+        // run the whole receive chain for a picture and a sound nobody takes.
+        // (A minimised window draws no frame to say so; the engine notices
+        // that by itself, from the frames nobody fetches.)
+        let minimised = ui.ctx().input(|i| i.viewport().minimized.unwrap_or(false));
+        for t in self.tabs.iter_mut() {
+            t.app.set_timeshift_hold(minimised || !shown.contains(&t.id));
+        }
 
         if !columns {
             if self.strip_wanted() {
