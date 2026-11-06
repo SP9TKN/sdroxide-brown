@@ -9082,3 +9082,7 @@ timeshift-dropped = { $n } blocks lost (the disk fell behind)
 timeshift-play-why = Plays another receiver's I/Q buffer back as this radio's signal: the waterfall, the demodulator and the decoders run again on what was received, and the dial follows the receiver's retunes as they happened. Press Apply to open it.
 timeshift-play-source = Buffer of
 timeshift-play-note = The receiver chosen must keep a buffer: its Settings → Audio → I/Q buffer.
+multi-pane-side = Offer this tab in a split on
+multi-pane-left = Left pane only
+multi-pane-right = Right pane only
+multi-pane-any = Both panes

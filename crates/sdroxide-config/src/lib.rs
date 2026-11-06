@@ -1112,6 +1112,39 @@ pub struct RadioSlot {
     /// existed means.
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Which split pane's tab strip offers this radio: either (the default),
+    /// only the left one, or only the right one. Set from the tab's right-click
+    /// menu. Left out of the file while it is the default.
+    #[serde(default, skip_serializing_if = "PaneSide::is_any")]
+    pub pane: PaneSide,
+}
+
+/// Where a radio's tab is offered in a split view (see [`RadioSlot::pane`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneSide {
+    /// On every pane's strip.
+    #[default]
+    Any,
+    /// Only on the leftmost pane's strip.
+    Left,
+    /// Only on the rightmost pane's strip.
+    Right,
+}
+
+impl PaneSide {
+    pub fn is_any(&self) -> bool {
+        *self == PaneSide::Any
+    }
+}
+
+/// Record where radio `id`'s tab is offered in a split view.
+pub fn set_radio_pane(id: u32, pane: PaneSide) -> Result<(), ConfigError> {
+    let mut roster = load_radios();
+    if let Some(slot) = roster.radios.iter_mut().find(|r| r.id == id) {
+        slot.pane = pane;
+    }
+    save_radios(&roster)
 }
 
 /// `serde(default)` for [`RadioSlot::enabled`]: a radio nobody said anything
@@ -1149,7 +1182,7 @@ pub struct RadiosFile {
 impl Default for RadiosFile {
     fn default() -> Self {
         RadiosFile {
-            radios: vec![RadioSlot { id: 0, name: String::new(), enabled: true }],
+            radios: vec![RadioSlot { id: 0, name: String::new(), enabled: true, pane: PaneSide::Any }],
             next_id: 1,
             order: Vec::new(),
         }
@@ -1219,7 +1252,7 @@ pub fn create_radio(name: &str) -> Result<RadioSlot, ConfigError> {
     // An empty name is the default, not a placeholder to fill: it means the
     // tab names itself after whatever interface the radio ends up configured
     // as (see [`RadioSlot::name`]).
-    let slot = RadioSlot { id, name: name.to_string(), enabled: true };
+    let slot = RadioSlot { id, name: name.to_string(), enabled: true, pane: PaneSide::Any };
     let store = Store::radio(id);
     // Seed with *no* interface: the defaults would open the first device
     // found, which is whatever the station's first radio already holds.
@@ -5093,7 +5126,7 @@ mod tests {
         // there (whose default is enabled — a guaranteed port collision on any
         // radio but the first).
         let roster = load_radios();
-        assert_eq!(roster.radios, vec![RadioSlot { id: 0, name: String::new(), enabled: true }]);
+        assert_eq!(roster.radios, vec![RadioSlot { id: 0, name: String::new(), enabled: true, pane: PaneSide::Any }]);
         assert_eq!(roster.next_id, 1);
         let slot = create_radio("").unwrap();
         assert_eq!(slot.id, 1);
@@ -5133,7 +5166,7 @@ mod tests {
         fs::write(root.join("radios.json"), r#"{"radios":[{"id":0,"name":"Shack"}],"next_id":1}"#)
             .unwrap();
         let legacy = load_radios();
-        assert_eq!(legacy.radios, vec![RadioSlot { id: 0, name: "Shack".into(), enabled: true }]);
+        assert_eq!(legacy.radios, vec![RadioSlot { id: 0, name: "Shack".into(), enabled: true, pane: PaneSide::Any }]);
         assert!(legacy.is_enabled(7), "a radio the roster never heard of is not switched off");
         save_radios(&roster).unwrap();
 

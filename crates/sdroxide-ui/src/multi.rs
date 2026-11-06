@@ -141,6 +141,11 @@ enum StripAction {
         on: bool,
     },
     Add,
+    /// The tab's right-click menu: which side of a split offers this radio.
+    Side {
+        id: u32,
+        side: sdroxide_config::PaneSide,
+    },
     /// The **WINDOWS** menu on the strip: move one of the station's module
     /// windows in or out of its own OS window. Carried as an action because the
     /// strip is drawn from `&self` — it reads the state and says what was asked
@@ -245,6 +250,9 @@ pub struct MultiApp {
     /// would be two views fighting over one engine's spectrum stream — never
     /// empty, and always holding the focused tab ([`Self::sanitize_panes`]).
     panes: Vec<u32>,
+    /// Which side of a split each radio's tab is offered on, by tab id, as the
+    /// roster records it (see [`sdroxide_config::PaneSide`]).
+    pane_side: std::collections::HashMap<u32, sdroxide_config::PaneSide>,
     factory: Option<RadioFactory>,
     /// When the **WINDOWS** menu opened, for its auto-fade — the same clock the
     /// other menus keep, and here rather than on an app because the strip is the
@@ -370,10 +378,12 @@ impl MultiApp {
         // adds later still arrives, because its address has never been in here.
         let peers_opened: std::collections::HashSet<String> =
             tabs.iter().filter_map(|t| t.app.peer_url()).collect();
+        let pane_side = sdroxide_config::load_radios().radios.iter().map(|r| (r.id, r.pane)).collect();
         MultiApp {
             tabs,
             focused: 0,
             panes,
+            pane_side,
             factory,
             #[cfg(not(target_arch = "wasm32"))]
             windows_popup_since: None,
@@ -808,6 +818,13 @@ impl MultiApp {
                     }
                 }
                 StripAction::Power { id, on } => self.set_power(id, on),
+                StripAction::Side { id, side } => {
+                    self.pane_side.insert(id, side);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Err(e) = sdroxide_config::set_radio_pane(id, side) {
+                        eprintln!("sdroxide: radio {id}'s pane: {e}");
+                    }
+                }
                 // The main window's strip only ever offers this machine's own
                 // roster — it is drawn on every pane and a menu there would be
                 // in the way. Adding a radio at a station is one screen away,
@@ -950,6 +967,13 @@ impl MultiApp {
         actions: &mut Vec<StripAction>,
         #[cfg(not(target_arch = "wasm32"))] windows_since: &mut Option<f64>,
     ) {
+        // In a split, a radio the operator has put on one side (the tab's
+        // right-click menu) is offered only on that side's strip — the leftmost
+        // pane or the rightmost. The pane's own radio is always on its strip,
+        // and the single view keeps every tab, which is where a split is
+        // opened from.
+        let split = shown.len() > 1;
+        let last = shown.len().saturating_sub(1);
         crate::chrome::tab_bar(ui, |ui, bar| {
             for (i, tab) in self.tabs.iter().enumerate() {
                 // A radio lent out as somebody's panadapter receiver is not one
@@ -958,6 +982,19 @@ impl MultiApp {
                 // Radio and how the operator gets back off it.
                 if tab.attached_to.is_some() && !shown.contains(&tab.id) {
                     continue;
+                }
+                let side = self.pane_side.get(&tab.id).copied().unwrap_or_default();
+                let own = shown.get(pane) == Some(&tab.id);
+                if split && !own {
+                    use sdroxide_config::PaneSide;
+                    let offered = match side {
+                        PaneSide::Any => true,
+                        PaneSide::Left => pane == 0,
+                        PaneSide::Right => pane == last,
+                    };
+                    if !offered {
+                        continue;
+                    }
                 }
                 let id = tab.id;
                 let here = shown.get(pane) == Some(&id);
@@ -1078,6 +1115,25 @@ impl MultiApp {
                 };
                 if body.clicked() && !here && !elsewhere {
                     actions.push(StripAction::Show { pane, id });
+                }
+                // Which side of a split this tab is offered on. Only this
+                // machine's own radios: a connection has no roster entry here
+                // to keep the choice in.
+                if !tab.remote {
+                    let _ = body.context_menu(|ui| {
+                        use sdroxide_config::PaneSide;
+                        ui.label(RichText::new(tr!("multi-pane-side")).size(11.0).weak());
+                        for (s, label) in [
+                            (PaneSide::Left, tr!("multi-pane-left")),
+                            (PaneSide::Right, tr!("multi-pane-right")),
+                            (PaneSide::Any, tr!("multi-pane-any")),
+                        ] {
+                            if ui.selectable_label(side == s, label).clicked() {
+                                actions.push(StripAction::Side { id, side: s });
+                                ui.close();
+                            }
+                        }
+                    });
                 }
             }
             if self.factory.is_some() {
