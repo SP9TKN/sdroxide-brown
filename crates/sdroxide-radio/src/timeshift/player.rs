@@ -33,6 +33,8 @@ pub struct TimeShiftSource {
     center_hz: f64,
     dial_hz: f64,
     mode: Option<Mode>,
+    /// The front end's gain when the samples now playing were received.
+    gain_db: Option<f32>,
     paused: bool,
     throttle: Throttle,
     pending: Vec<ControlUpdate>,
@@ -64,6 +66,7 @@ impl TimeShiftSource {
             center_hz: 0.0,
             dial_hz: 0.0,
             mode: None,
+            gain_db: None,
             paused: false,
             throttle: Throttle::new(rate),
             pending: Vec::new(),
@@ -98,6 +101,7 @@ impl TimeShiftSource {
         }
         self.center_hz = last.center_hz;
         self.dial_hz = last.dial_hz;
+        self.gain_db = last.gain_db;
         if mode.is_some() {
             self.mode = mode;
         }
@@ -179,6 +183,12 @@ impl IqSource for TimeShiftSource {
 
     fn describe(&self) -> String {
         format!("{} ({:.3} Msps)", self.label, self.rate / 1e6)
+    }
+
+    /// The gain recorded with the samples, so the S-meter takes off what it
+    /// took off on the air and reads the same.
+    fn rx_gain_db(&self) -> Option<f32> {
+        self.gain_db
     }
 
     fn poll_control(&mut self) -> Vec<ControlUpdate> {

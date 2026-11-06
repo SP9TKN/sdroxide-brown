@@ -3002,6 +3002,7 @@ struct TsSent {
     dial: f64,
     mode: Option<Mode>,
     mem: Option<u32>,
+    gain: Option<f32>,
     open: bool,
 }
 
@@ -12503,12 +12504,14 @@ impl Engine {
         let dial = self.state.rx_freq_hz();
         let mode = self.state.rx[0].mode;
         let mem = self.state.active_memory;
+        let gain = self.source.rx_gain_db();
         let open = self.main.as_ref().is_some_and(|m| m.sq_open);
         let retuned = !self.ts_sent.told
             || (center - self.ts_sent.center).abs() >= 0.5
             || (dial - self.ts_sent.dial).abs() >= 0.5
             || Some(mode) != self.ts_sent.mode
-            || mem != self.ts_sent.mem;
+            || mem != self.ts_sent.mem
+            || gain.map(|g| (g * 10.0).round()) != self.ts_sent.gain.map(|g| (g * 10.0).round());
         let name = if retuned {
             mem.and_then(|id| self.memories.iter().find(|m| m.id == id))
                 .map(|m| m.name.clone())
@@ -12524,9 +12527,11 @@ impl Engine {
                 dial_hz: dial,
                 mode: mode.label().to_string(),
                 name,
+                gain_db: gain,
             };
             if rec.send(crate::timeshift::Msg::Tune(tune)) {
-                self.ts_sent = TsSent { told: true, center, dial, mode: Some(mode), mem, open: self.ts_sent.open };
+                self.ts_sent =
+                    TsSent { told: true, center, dial, mode: Some(mode), mem, gain, open: self.ts_sent.open };
             }
         }
         if open != self.ts_sent.open && rec.send(crate::timeshift::Msg::Gate(open)) {

@@ -4,7 +4,9 @@
 //! header   "SDRXTSQ1" | version u16 | flags u16 | rate_hz u32 | radio u32 | start_us i64 | 4 reserved
 //! record   tag u8 | len u32 | payload[len]
 //!   FRAME  t_us i64 | n u32 | codec u8 | data      n complex samples from t_us on
-//!   TUNE   t_us i64 | centre f64 | dial f64 | mode str | name str     (str = len u16 + UTF-8)
+//!   TUNE   t_us i64 | centre f64 | dial f64 | mode str | name str | gain f32
+//!          (str = len u16 + UTF-8; gain = the front end's own gain in dB, NaN
+//!          when it reports none, absent in files written before it existed)
 //!   MARK   t_us i64 | open u8                                         the squelch opened/closed
 //! ```
 //!
@@ -87,6 +89,10 @@ pub struct Tune {
     pub mode: String,
     /// The memory channel the radio was on, empty when none.
     pub name: String,
+    /// The gain the front end reported (`IqSource::rx_gain_db`), which the
+    /// S-meter takes off its reading: played back with it, the meter reads
+    /// what it read on the air.
+    pub gain_db: Option<f32>,
 }
 
 /// A frame as the reader finds it: where its data is, and the data itself
@@ -348,6 +354,7 @@ impl ChunkWriter {
         let mut b = std::mem::take(&mut self.rec);
         put_str(&mut b, &t.mode);
         put_str(&mut b, &t.name);
+        b.extend_from_slice(&t.gain_db.unwrap_or(f32::NAN).to_le_bytes());
         self.rec = b;
         self.record(TAG_TUNE)
     }
@@ -478,12 +485,17 @@ impl ChunkReader {
                     let mut at = 24;
                     let mode = take_str(&b, &mut at).unwrap_or_default();
                     let name = take_str(&b, &mut at).unwrap_or_default();
+                    let gain_db = b
+                        .get(at..at + 4)
+                        .map(|g| f32::from_le_bytes(g.try_into().unwrap()))
+                        .filter(|g| g.is_finite());
                     Record::Tune(Tune {
                         t_us: le_i64(&b),
                         center_hz: le_f64(&b[8..]),
                         dial_hz: le_f64(&b[16..]),
                         mode,
                         name,
+                        gain_db,
                     })
                 } else {
                     Record::Other
