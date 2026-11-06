@@ -20,6 +20,7 @@ pub mod scanner;
 mod source;
 mod stall;
 mod tail_gate;
+pub mod timeshift;
 mod tr_switch;
 mod tx_gate;
 mod voice;

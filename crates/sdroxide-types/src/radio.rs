@@ -178,10 +178,16 @@ pub enum Backend {
     /// No I/Q — the Si4732 demodulates in hardware. Appended last, for the same
     /// reason as `SmartSdr` above.
     AtsMini,
+    /// Another radio's I/Q ring buffer played back as though it were the air
+    /// (see [`crate::timeshift`]): the waterfall, the demodulator and the
+    /// decoders run again on what was received, and the dial follows the
+    /// retunes as they happened. Receive-only, and it opens no hardware.
+    /// Appended last, for the same reason as `SmartSdr` above.
+    TimeShift,
 }
 
 impl Backend {
-    pub const ALL: [Backend; 24] = [
+    pub const ALL: [Backend; 25] = [
         Backend::Auto,
         Backend::Soapy,
         Backend::Cat,
@@ -206,6 +212,7 @@ impl Backend {
         Backend::Fobos,
         Backend::UsbAudio,
         Backend::AtsMini,
+        Backend::TimeShift,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -233,6 +240,7 @@ impl Backend {
             Backend::Fobos => "RigExpert Fobos SDR (USB)",
             Backend::UsbAudio => "USB audio radio (sound card)",
             Backend::AtsMini => "ATS Mini (Wi-Fi control, sound card)",
+            Backend::TimeShift => "I/Q buffer playback (time shift)",
             Backend::None => "Not configured",
         }
     }
@@ -7748,6 +7756,10 @@ pub struct RadioConfig {
     /// Appended last, as the wire requires.
     #[serde(default)]
     pub tx_bands_confirmed: bool,
+    /// Whose I/Q buffer this radio plays, when its interface is
+    /// [`Backend::TimeShift`]. Appended last, as the wire requires.
+    #[serde(default)]
+    pub timeshift_play: crate::TimeShiftPlayConfig,
 }
 
 /// The lowest S-meter calibration offered, in S-units.

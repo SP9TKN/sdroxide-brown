@@ -1418,6 +1418,10 @@ pub enum Command {
     ///
     /// Appended for the usual reason — postcard numbers variants by position.
     WantAudioLevel,
+    /// This radio's I/Q ring buffer settings (see [`crate::timeshift`]): the
+    /// engine saves them to the radio's `timeshift.json` and restarts its
+    /// recorder on them. Appended last — postcard numbers variants by position.
+    SetTimeShift(crate::TimeShiftConfig),
 }
 
 /// What a [`Command::GetKnownCalls`] was answered with.

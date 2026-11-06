@@ -9040,3 +9040,45 @@ schedule-col-local = Local
 tx-bands-off = Transmit is off on { $band }: this band is not allowed in your settings, so your transmitter is not compatible for transmitting on this band. (Shown at most { $max } times per session.)
 
 frame-band-tx = BAND TX
+
+## I/Q buffer (time shift): a receiver's raw signal kept on disk, and played back
+
+backend-timeshift = I/Q buffer playback (time shift)
+timeshift-strip-label = ⏪ I/Q BUFFER
+timeshift-at-live = at live
+timeshift-behind-live = { $span } behind live
+timeshift-prev = ⏮ PREVIOUS
+timeshift-prev-hint = Go back to the previous transmission — or to the start of this one, once it has been playing for a moment
+timeshift-next = NEXT ⏭
+timeshift-next-hint = Go to the next transmission in the buffer
+timeshift-live = LIVE
+timeshift-live-hint = Back to the newest signal, a few seconds behind the air
+timeshift-list = TRANSMISSIONS ({ $n })
+timeshift-list-empty = No transmission has been listed yet. One is listed once the squelch has opened and closed again.
+timeshift-settings = I/Q buffer (time shift)
+timeshift-settings-why = Keeps this receiver's raw signal on disk, compressed without loss, so any moment of it can be played back again — waterfall, demodulator and decoders — in a radio tab whose interface is "I/Q buffer playback". Written around the clock, so put it on a hard disk (HDD), not an SSD.
+timeshift-remote = The buffer is set on the station that owns this radio.
+timeshift-plays-back = This radio plays a buffer back. The buffer itself is kept by the radio it plays — turn it on in that radio's settings.
+timeshift-enabled = Keep this receiver's I/Q buffer
+timeshift-choose-hint = Pick the folder the buffer is written to. Each radio writes into its own radio<N> folder under it.
+timeshift-free = { $size } free
+timeshift-drive-hdd = { $drive } is a hard disk (HDD) — the right place for this
+timeshift-drive-ssd = ⚠ { $drive } is an SSD. Recording around the clock would write about { $tb } TB a year to it, which wears flash out. Choose a folder on a hard disk (HDD).
+timeshift-drive-system = ⚠ { $drive } is the system drive. A buffer written around the clock does not belong there: choose a folder on a separate hard disk (HDD).
+timeshift-drive-unknown = ⚠ Windows does not say what kind of drive { $drive } is (some USB enclosures hide it). Use a hard disk (HDD) for the buffer.
+timeshift-keep = Keep
+timeshift-record = Record
+timeshift-continuous = CONTINUOUS
+timeshift-continuous-hint = Every sample, around the clock
+timeshift-squelch = TRANSMISSIONS (SQL)
+timeshift-squelch-hint = Only while the squelch is open — from 3 s before it opens to 2 s after it closes. The squelch has to be set, or nothing is kept.
+timeshift-estimate = About { $size } on disk for { $hours } h at this sample rate
+timeshift-estimate-range = About { $low } to { $high } on disk for { $hours } h at this sample rate (it depends on the signal)
+timeshift-estimate-squelch = { $most } at most — only the transmissions are kept
+timeshift-held-from = · from { $from }
+timeshift-writing = Recording
+timeshift-waiting = Waiting for a transmission
+timeshift-dropped = { $n } blocks lost (the disk fell behind)
+timeshift-play-why = Plays another receiver's I/Q buffer back as this radio's signal: the waterfall, the demodulator and the decoders run again on what was received, and the dial follows the receiver's retunes as they happened. Press Apply to open it.
+timeshift-play-source = Buffer of
+timeshift-play-note = The receiver chosen must keep a buffer: its Settings → Audio → I/Q buffer.

@@ -2173,8 +2173,12 @@ use sdroxide_types::{
 /// v260: **SAT lock CTCSS tone.** `SatLockConfig` gains `ctcss_hz: Option<f64>`
 /// last, so a CAT rig can set the tone on VFO B. `PROTO_VERSION` 259 -> 260,
 /// `VERSION_BYTE` 0x4F -> 0x50. A downstream (fork) change.
-pub const PROTO_VERSION: u16 = 260;
-const VERSION_BYTE: u8 = 0x50;
+/// v261: **I/Q ring buffer (time shift).** `Backend::TimeShift`,
+/// `RadioConfig::timeshift_play`, `RadioState::timeshift` and
+/// `Command::SetTimeShift`, each appended last. `PROTO_VERSION` 260 -> 261,
+/// `VERSION_BYTE` 0x50 -> 0x51. A downstream (fork) change.
+pub const PROTO_VERSION: u16 = 261;
+const VERSION_BYTE: u8 = 0x51;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {

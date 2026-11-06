@@ -169,6 +169,7 @@ impl SdroxideApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.voice_leveler(ui);
         self.recordings(ui, recordings_choose, recordings_reset);
+        self.timeshift_settings(ui);
     }
 
     /// Your speakers, your microphone, and which way the audio reaches you.

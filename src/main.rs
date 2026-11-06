@@ -1587,6 +1587,7 @@ fn open_configured_source(
         Backend::Cat => open_cat_source(radio),
         Backend::UsbAudio => open_usb_audio_source(radio, cli.center_hz()),
         Backend::AtsMini => open_atsmini_source(radio, cli.center_hz()),
+        Backend::TimeShift => open_timeshift_source(radio),
         Backend::Hpsdr => open_hpsdr_source(radio, cli.center_hz()),
         Backend::Tci => open_tci_source(radio, cli.center_hz()),
         Backend::IcomNet => open_icomnet_source(radio),
@@ -1883,6 +1884,29 @@ fn open_rtlsdr_source(
     let src = rtlsdr_source::RtlSdrSource::open(&radio.rtlsdr, center_hz)
         .context("opening RTL-SDR dongle")?;
     let caps = rtlsdr_caps(&src, "rtlsdr");
+    Ok((Box::new(src), caps))
+}
+
+/// Another radio's I/Q ring buffer, played back as this radio's front end.
+fn open_timeshift_source(radio: &RadioConfig) -> anyhow::Result<(Box<dyn IqSource>, DeviceCaps)> {
+    let from = radio.timeshift_play.source_radio;
+    let cfg = sdroxide_config::Store::radio(from).load_timeshift_config();
+    let dir = sdroxide_config::timeshift_radio_dir(&cfg, from);
+    let name = sdroxide_config::load_radios()
+        .radios
+        .iter()
+        .find(|r| r.id == from)
+        .map(|r| r.name.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| format!("radio {from}"));
+    let label = format!("I/Q buffer of {name}");
+    let src = sdroxide_radio::timeshift::TimeShiftSource::open(&dir, label.clone(), from)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let caps = DeviceCaps {
+        driver: "timeshift".into(),
+        freq_ranges_rx: vec![(0.0, 6e9)],
+        ..synthetic_caps(&label)
+    };
     Ok((Box::new(src), caps))
 }
 

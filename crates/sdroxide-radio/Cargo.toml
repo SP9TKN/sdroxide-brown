@@ -78,6 +78,9 @@ shine-rs = "0.1.4"
 # recorder's MP3, and WAV, OGG Vorbis and FLAC made elsewhere. Pure Rust, no
 # system codec. MPL-2.0.
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "ogg", "vorbis", "flac"] }
+# The I/Q ring buffer's compression (deflate, Huffman stage only), the same crate
+# flate2 already pulls in, so nothing new is downloaded.
+miniz_oxide = "0.9"
 
 [dev-dependencies]
 # The APRS codec, so the transmit test can read back what the engine sent.

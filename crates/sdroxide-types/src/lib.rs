@@ -87,6 +87,7 @@ mod sstv;
 mod state;
 mod station;
 mod swl;
+pub mod timeshift;
 pub mod synop;
 mod tciserver;
 pub mod text;
@@ -352,6 +353,7 @@ pub use state::{
     panadapter_fft_ceiling, swr_tune_limit, zoom_lane_decimation,
 };
 pub use station::StationConfig;
+pub use timeshift::{TimeShiftConfig, TimeShiftMode, TimeShiftPlayConfig, TimeShiftState};
 pub use swl::{
     SignalReport, Sinpo, Sio, SwlEntry, SwlReportPrefs, swl_entry_to_adif_record, swl_log_to_adif,
     swl_log_to_csv,

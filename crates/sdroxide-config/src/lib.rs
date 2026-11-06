@@ -667,6 +667,7 @@ mod publicsdr;
 pub use publicsdr::public_sdr_directory;
 
 pub mod transfer;
+pub mod disk;
 
 /// The config directory **upstream** uses, and the one this fork used before it
 /// had its own. Kept as a named function because the migration needs to find it
@@ -1058,6 +1059,18 @@ impl Store {
         self.save("tciserver.json", cfg)
     }
 
+    /// This radio's I/Q ring buffer settings (see [`sdroxide_types::timeshift`]).
+    pub fn load_timeshift_config(&self) -> sdroxide_types::TimeShiftConfig {
+        self.load("timeshift.json")
+    }
+
+    pub fn save_timeshift_config(
+        &self,
+        cfg: &sdroxide_types::TimeShiftConfig,
+    ) -> Result<(), ConfigError> {
+        self.save("timeshift.json", cfg)
+    }
+
     pub fn load_rigctld_config(&self) -> sdroxide_types::RigctldConfig {
         self.load("rigctld.json")
     }
@@ -1390,6 +1403,22 @@ fn pick_recordings_dir(
         Some(music) => Ok(music.join("sdroxide")),
         None => Ok(config_dir()?.join("recordings")),
     }
+}
+
+/// The I/Q ring buffer's root folder: the one the operator chose, or
+/// `iq-buffer` inside the recordings folder. Not created here.
+pub fn timeshift_root(cfg: &sdroxide_types::TimeShiftConfig) -> PathBuf {
+    let chosen = cfg.dir.trim();
+    if !chosen.is_empty() {
+        return PathBuf::from(chosen);
+    }
+    recordings_dir_path().unwrap_or_else(|_| PathBuf::from(".")).join("iq-buffer")
+}
+
+/// Where radio `radio` keeps its buffer: `radio<N>` under [`timeshift_root`],
+/// so two receivers pointed at one folder never write into each other's files.
+pub fn timeshift_radio_dir(cfg: &sdroxide_types::TimeShiftConfig, radio: u32) -> PathBuf {
+    timeshift_root(cfg).join(format!("radio{radio}"))
 }
 
 /// Directory for audio recordings, created on demand (see

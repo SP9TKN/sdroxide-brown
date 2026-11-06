@@ -380,6 +380,7 @@ impl Tr for Backend {
     fn tr(self) -> String {
         match self {
             Backend::AtsMini => self.label().to_string(),
+            Backend::TimeShift => tr!("backend-timeshift"),
             Backend::Auto => tr!("backend-auto"),
             Backend::Soapy => tr!("backend-soapy"),
             Backend::Cat => tr!("backend-cat"),

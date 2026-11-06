@@ -72,6 +72,7 @@ pub(in crate::app) mod recording_jobs;
 #[cfg(not(target_arch = "wasm32"))]
 pub(in crate::app) mod rotor;
 pub(in crate::app) mod sat;
+pub(in crate::app) mod timeshift;
 pub(in crate::app) mod save_text;
 pub(in crate::app) mod scanner;
 pub(in crate::app) mod schedule;
@@ -1692,6 +1693,9 @@ pub struct SdroxideApp {
     /// General tab to show. Native only; empty in the browser, which has no
     /// engine to record with.
     recordings_dir: std::path::PathBuf,
+    /// The I/Q buffer's settings section and playback strip (see
+    /// [`timeshift`]).
+    pub(in crate::app) timeshift_ui: timeshift::TimeShiftUi,
     /// Weather fax: the chart being painted and the gallery of saved ones.
     wefax: crate::wefax::WefaxUi,
     /// Whether the out-of-band transmit warning has been acknowledged for this
@@ -2632,6 +2636,7 @@ impl SdroxideApp {
             cb_tx_edit: sdroxide_types::cb_tx_allowed(),
             cb_tx_confirm_open: false,
             recordings_dir: recordings_dir_for_display(),
+            timeshift_ui: Default::default(),
             sat_ui: Default::default(),
             sat_sub_status: Vec::new(),
             wefax: Default::default(),

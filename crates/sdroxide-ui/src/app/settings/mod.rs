@@ -1292,6 +1292,8 @@ fn iface_opts(soapy_supported: bool) -> Vec<sdroxide_types::Backend> {
     // jack into one of the PC's inputs; the control link is the firmware's
     // "ad hoc" protocol (see AGENTS.md, "The ATS Mini").
     opts.push(sdroxide_types::Backend::AtsMini);
+    // Opens no hardware at all: another radio's I/Q buffer, read from disk.
+    opts.push(sdroxide_types::Backend::TimeShift);
     // Case-folded so HackRF lands under H beside HPSDR rather than after
     // it, which a byte-order sort would do.
     opts.sort_by_key(|b| b.label().to_ascii_lowercase());
@@ -2081,6 +2083,7 @@ impl SdroxideApp {
         }
         self.run_settings_transfer(settings_export, settings_import);
         self.handle_recordings_dir(recordings_choose, recordings_reset);
+        self.flush_timeshift_settings();
         if hackrf_copy_report {
             // Worth more on this backend than on the receive-only ones: a
             // transmit fault is about the *order* control transfers went out
@@ -3360,6 +3363,12 @@ impl SdroxideApp {
                             cmds,
                         ),
                         Backend::UsbAudio => settings_usb_audio_tab(ui),
+                        Backend::TimeShift => crate::app::timeshift::settings_timeshift_play_tab(
+                            ui,
+                            io.radio_edit,
+                            &self.radio_roster,
+                            self.radio_id,
+                        ),
                         // No `apply_iface`: this panel does not draw an Apply row,
                         // because the shared one below does it for every backend.
                         Backend::AtsMini => settings_atsmini_tab(

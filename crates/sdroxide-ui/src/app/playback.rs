@@ -292,7 +292,11 @@ impl super::SdroxideApp {
             .inner_margin(egui::Margin::symmetric(8, 5))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                self.playback_transport(ui, &st, cmds, false);
+                if self.plays_timeshift() {
+                    self.timeshift_strip(ui, &st, cmds);
+                } else {
+                    self.playback_transport(ui, &st, cmds, false);
+                }
             });
         // The position has to keep moving between state frames.
         if !st.paused && !st.ended {

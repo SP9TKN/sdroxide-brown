@@ -829,6 +829,10 @@ struct RxChain {
     offset_hz: f64,
     /// Smoothed squelch gate gain (0 = closed, 1 = open).
     sq_gain: f32,
+    /// The squelch's own decision on the last block: the passband over the
+    /// threshold (and the tone matching, where one is set). What the I/Q
+    /// buffer marks transmissions by.
+    pub(crate) sq_open: bool,
     /// Shuts that gate when a carrier goes, ahead of the noise it leaves behind.
     tail: crate::tail_gate::TailGate,
     /// Whether this chain has already reported a sample that was not a number.
@@ -908,6 +912,7 @@ impl RxChain {
             out_rate,
             offset_hz: 0.0,
             sq_gain: 1.0,
+            sq_open: false,
             tail: crate::tail_gate::TailGate::new(),
             said_impossible: false,
             tap_enabled: false,
@@ -1245,6 +1250,7 @@ impl RxChain {
         // every over instead of a slightly later opening.
         let tone_ok = rx.tone_sql.is_none_or(|want| demod.sub_tone() == Some(want));
         let open = demod.power_dbfs() >= rx.squelch_db && tone_ok;
+        self.sq_open = open;
         let sq_target = if open { 1.0 } else { 0.0 };
         // AF volume/mute is applied further down, after the recorder tap is
         // snapshotted — squelch is the only gate shared by both.
@@ -2987,6 +2993,18 @@ fn chosen(name: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
+/// What the I/Q buffer's recorder was last told, so a retune or a squelch
+/// change is sent once, when it happens.
+#[derive(Default)]
+struct TsSent {
+    told: bool,
+    center: f64,
+    dial: f64,
+    mode: Option<Mode>,
+    mem: Option<u32>,
+    open: bool,
+}
+
 struct Engine {
     source: Box<dyn IqSource>,
     caps: DeviceCaps,
@@ -3583,6 +3601,12 @@ struct Engine {
     /// stream. Separate because they answer different questions: `--record-iq`
     /// exists to be read back by `--file`, this one to be handed to somebody.
     iq_wav: Option<crate::iq_wav::IqWavWriter>,
+    /// The I/Q ring buffer's recorder (see [`crate::timeshift`]), its settings,
+    /// what it was last told, and when its status was last read.
+    timeshift: Option<crate::timeshift::Recorder>,
+    timeshift_cfg: sdroxide_types::TimeShiftConfig,
+    ts_sent: TsSent,
+    ts_polled: Instant,
     /// The operator's persisted scanner settings. What the scanner is *doing*
     /// lives in `state.scan`, which every client already receives.
     scan_cfg: sdroxide_types::ScannerConfig,
@@ -5199,6 +5223,10 @@ fn engine_thread(
         iq_rec,
         iq_rec_buf: Vec::new(),
         iq_wav: None,
+        timeshift: None,
+        timeshift_cfg: sdroxide_types::TimeShiftConfig::default(),
+        ts_sent: TsSent::default(),
+        ts_polled: Instant::now(),
         scan_cfg,
         scan: None,
         scan_db: Vec::new(),
@@ -5346,6 +5374,9 @@ fn engine_thread(
     // the same path a reconnect uses, so both land on the same port.
     engine.restore_antennas();
     engine.restore_gains();
+    // The I/Q ring buffer, if this radio keeps one.
+    engine.timeshift_cfg = engine.store.load_timeshift_config();
+    engine.restart_timeshift();
     // The opening state goes out here rather than with the capabilities above,
     // so the first thing every UI sees is the port the radio is actually on.
     engine.emit_state();
@@ -5662,6 +5693,7 @@ fn engine_thread(
         // front-end is only a stand-in — no trip through Settings.
         engine.poll_reconnect();
         engine.poll_playback();
+        engine.poll_timeshift();
         stall.mark("other polls");
 
         if engine.tx_active {
@@ -6510,6 +6542,11 @@ impl Engine {
     /// sound card still has a spectrum worth recording, and both of these used
     /// to sit past the early return `EngineConfig` with no audio takes.
     fn capture_iq(&mut self, iq: &[Complex32]) {
+        // The I/Q ring buffer, ahead of everything else here: it is the one
+        // that runs around the clock.
+        if self.timeshift.is_some() {
+            self.feed_timeshift(iq);
+        }
         // The command line's raw stream, read back by `--file`.
         if let Some(w) = self.iq_rec.as_mut() {
             use std::io::Write;
@@ -10228,6 +10265,7 @@ impl Engine {
                     self.push_contest_serial();
                 }
             }
+            SetTimeShift(cfg) => self.set_timeshift(cfg),
             SetIqRecording(on) => {
                 if on {
                     self.start_iq_recording();
@@ -12382,6 +12420,154 @@ impl Engine {
                     .event_tx
                     .send(RadioEvent::Notice(Some(format!("I/Q recording failed: {e}"))));
             }
+        }
+    }
+
+    /// Whether this engine should be keeping an I/Q buffer: it is on, the front
+    /// end delivers I/Q, and this radio is not itself playing one back.
+    fn timeshift_wanted(&self) -> Result<(), &'static str> {
+        if !self.timeshift_cfg.enabled {
+            return Err("");
+        }
+        if self.caps.driver == "timeshift" {
+            return Err("this radio plays a buffer back; it does not keep one");
+        }
+        if self.audio_mode || self.state.sample_rate <= 96_000.0 {
+            return Err("this radio hands over demodulated audio, so there is no I/Q to keep");
+        }
+        Ok(())
+    }
+
+    /// (Re)start the recorder on the current settings and sample rate.
+    fn restart_timeshift(&mut self) {
+        // Dropping the old one lets its thread finish its file on its own.
+        self.timeshift = None;
+        crate::timeshift::set_free_space_probe(sdroxide_config::disk::free_space);
+        let cfg = self.timeshift_cfg.clone();
+        let id = self.store.radio_id();
+        let dir = sdroxide_config::timeshift_radio_dir(&cfg, id);
+        let mut st = sdroxide_types::TimeShiftState {
+            config: cfg.clone(),
+            path: dir.display().to_string(),
+            ..Default::default()
+        };
+        match self.timeshift_wanted() {
+            Ok(()) => {
+                let rc = crate::timeshift::RecConfig {
+                    dir: dir.clone(),
+                    keep_us: cfg.hours() as i64 * 3_600_000_000,
+                    squelch_mode: cfg.mode == sdroxide_types::TimeShiftMode::Squelch,
+                    rate_hz: self.state.sample_rate.max(1.0) as u32,
+                    radio: id,
+                };
+                match crate::timeshift::Recorder::start(rc, Some(crate::timeshift::lower_thread_priority)) {
+                    Ok(r) => {
+                        info!(dir = %dir.display(), hours = cfg.hours(), "I/Q buffer recording");
+                        self.timeshift = Some(r);
+                        st.running = true;
+                        // Everything is told afresh to the new recorder.
+                        self.ts_sent = TsSent::default();
+                    }
+                    Err(e) => {
+                        warn!(dir = %dir.display(), "I/Q buffer: cannot start: {e}");
+                        st.error = Some(format!("cannot write to {}: {e}", dir.display()));
+                    }
+                }
+            }
+            Err(why) if !why.is_empty() => st.error = Some(why.into()),
+            Err(_) => {}
+        }
+        self.state.timeshift = st;
+        self.emit_state();
+    }
+
+    /// New settings from the settings page: keep them and start over on them.
+    fn set_timeshift(&mut self, mut cfg: sdroxide_types::TimeShiftConfig) {
+        cfg.hours = cfg.hours();
+        cfg.dir = cfg.dir.trim().to_string();
+        if let Err(e) = self.store.save_timeshift_config(&cfg) {
+            self.notice(&format!("The I/Q buffer settings could not be saved: {e}"));
+        }
+        self.timeshift_cfg = cfg;
+        self.restart_timeshift();
+    }
+
+    /// Hand a block to the recorder, with any retune or squelch change first.
+    fn feed_timeshift(&mut self, iq: &[Complex32]) {
+        let rate = self.state.sample_rate.max(1.0) as u32;
+        if self.timeshift.as_ref().is_some_and(|r| r.cfg.rate_hz != rate) {
+            // The front end changed its rate: a new recorder, new files.
+            self.restart_timeshift();
+        }
+        let center = self.state.center_hz;
+        let dial = self.state.rx_freq_hz();
+        let mode = self.state.rx[0].mode;
+        let mem = self.state.active_memory;
+        let open = self.main.as_ref().is_some_and(|m| m.sq_open);
+        let retuned = !self.ts_sent.told
+            || (center - self.ts_sent.center).abs() >= 0.5
+            || (dial - self.ts_sent.dial).abs() >= 0.5
+            || Some(mode) != self.ts_sent.mode
+            || mem != self.ts_sent.mem;
+        let name = if retuned {
+            mem.and_then(|id| self.memories.iter().find(|m| m.id == id))
+                .map(|m| m.name.clone())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let Some(rec) = self.timeshift.as_mut() else { return };
+        if retuned {
+            let tune = crate::timeshift::format::Tune {
+                t_us: 0,
+                center_hz: center,
+                dial_hz: dial,
+                mode: mode.label().to_string(),
+                name,
+            };
+            if rec.send(crate::timeshift::Msg::Tune(tune)) {
+                self.ts_sent = TsSent { told: true, center, dial, mode: Some(mode), mem, open: self.ts_sent.open };
+            }
+        }
+        if open != self.ts_sent.open && rec.send(crate::timeshift::Msg::Gate(open)) {
+            self.ts_sent.open = open;
+        }
+        rec.send(crate::timeshift::block_msg(crate::timeshift::now_us(), iq));
+    }
+
+    /// Bring the recorder's report onto the state every couple of seconds, and
+    /// start or stop it when what this radio is has changed under it (a new
+    /// interface, audio instead of I/Q).
+    fn poll_timeshift(&mut self) {
+        if self.ts_polled.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.ts_polled = Instant::now();
+        let wanted = self.timeshift_wanted().is_ok();
+        if wanted != self.timeshift.is_some() {
+            self.restart_timeshift();
+            return;
+        }
+        let Some(rec) = self.timeshift.as_ref() else { return };
+        let s = rec.snapshot();
+        let st = &mut self.state.timeshift;
+        let next = sdroxide_types::TimeShiftState {
+            config: st.config.clone(),
+            path: st.path.clone(),
+            running: true,
+            writing: s.writing,
+            bytes: s.bytes,
+            oldest_unix: s.oldest_unix,
+            newest_unix: s.newest_unix,
+            ratio: s.ratio,
+            dropped: s.dropped,
+            error: s.error,
+        };
+        // Bytes move every poll while writing; a state frame every couple of
+        // seconds is cheap, but not one when nothing changed at all.
+        if *st != next {
+            *st = next;
+            self.emit_state();
         }
     }
 
@@ -16475,6 +16661,12 @@ impl Engine {
         }
         if self.tx_active {
             self.notice("cannot scan while transmitting");
+            return;
+        }
+        // A recording plays the scan that was made; it cannot be retuned to
+        // make another.
+        if self.caps.driver == "timeshift" {
+            self.notice("an I/Q buffer playback follows the recorded receiver and cannot scan");
             return;
         }
         let usable = match self.scan_cfg.kind {

@@ -655,6 +655,11 @@ pub struct RadioState {
     /// engine has decimated, because its decimator is the sharper filter.
     #[serde(default)]
     pub usable_hz: f64,
+    /// The I/Q ring buffer's settings and what its recorder reports (see
+    /// [`crate::timeshift`]). Appended last: postcard numbers fields by
+    /// position.
+    #[serde(default)]
+    pub timeshift: crate::TimeShiftState,
 }
 
 impl Default for RadioState {
@@ -683,6 +688,7 @@ impl Default for RadioState {
             band: Band::M20,
             scan: crate::ScanState::default(),
             active_memory: None,
+            timeshift: crate::TimeShiftState::default(),
             noise_blanker: false,
             skimmer: crate::SkimmerSettings::default(),
             ism: crate::IsmSettings::default(),

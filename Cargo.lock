@@ -5837,6 +5837,7 @@ version = "2.2.0"
 dependencies = [
  "crossbeam-channel",
  "image",
+ "miniz_oxide 0.9.1",
  "num-complex",
  "rayon",
  "rtrb",
