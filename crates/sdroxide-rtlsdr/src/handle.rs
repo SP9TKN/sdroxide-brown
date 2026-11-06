@@ -42,7 +42,7 @@ pub(crate) enum Ctrl {
 /// permanently behind the operator's hand *and* starve the completion drain, so
 /// the whole channel is collapsed into this and each field applied once, last
 /// value wins — which is exactly the right semantics for a dial.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, Clone)]
 pub(crate) struct Pending {
     pub center: Option<f64>,
     pub gain: Option<f64>,
@@ -76,6 +76,22 @@ impl Pending {
 
     pub(crate) fn is_empty(&self) -> bool {
         *self == Pending::default()
+    }
+
+    /// Fill what this set does not say from an older set that never went in: newer
+    /// requests win field by field, and nothing the operator asked for is lost.
+    pub(crate) fn underlay(&mut self, older: Pending) {
+        self.center = self.center.or(older.center);
+        self.gain = self.gain.or(older.gain);
+        self.agc = self.agc.or(older.agc);
+        self.hf_mode = self.hf_mode.or(older.hf_mode);
+        self.ppm = self.ppm.or(older.ppm);
+        self.bias_tee = self.bias_tee.or(older.bias_tee);
+        for (op, arg) in older.rsp {
+            if !self.rsp.iter().any(|(o, _)| *o == op) {
+                self.rsp.push((op, arg));
+            }
+        }
     }
 }
 

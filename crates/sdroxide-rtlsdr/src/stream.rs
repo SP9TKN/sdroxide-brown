@@ -192,6 +192,9 @@ fn pump(
         ep.submit(ep.allocate(xfer_bytes));
     }
 
+    // A set the dongle kept refusing, and when to try it again.
+    let mut unapplied: Option<(Pending, Instant)> = None;
+
     loop {
         // 1. Collapse the whole control channel, then apply each field once.
         let mut pending = Pending::default();
@@ -201,25 +204,52 @@ fn pump(
         if pending.shutdown {
             break;
         }
+        // A set that never went in is tried again every UNAPPLIED_RETRY until it does, or
+        // sooner under anything new: a retune left undone kept a receiver on the wrong
+        // frequency for 45 minutes once, the scanner holding on to the noise there.
+        let mut was_unapplied = false;
+        if let Some((old, due)) = unapplied.take() {
+            if Instant::now() >= due || !pending.is_empty() {
+                pending.underlay(old);
+                was_unapplied = true;
+            } else {
+                unapplied = Some((old, due));
+            }
+        }
         if !pending.is_empty() {
             // Keep the hardware fed while we talk on endpoint 0.
             while ep.pending() < in_flight {
                 ep.submit(ep.allocate(xfer_bytes));
             }
             // A refusal is tried again, the whole set (each step is idempotent), with the
-            // transfers topped up between tries. Only after that is a setting that cannot be
-            // applied said out loud and left; it is not a reason to tear the stream down.
+            // transfers topped up between tries and the gap doubling each time: one SDR 2M
+            // dongle refuses for longer than 100 ms now and then (21 times in a night), and
+            // five tries 20 ms apart gave up on those.
             let mut tries = 1;
-            while let Err(e) = apply(dev, &pending, &mut odd_carry) {
-                if tries >= APPLY_TRIES {
-                    tracing::warn!("RTL-SDR: {e}; given up after {tries} tries");
-                    break;
-                }
-                tracing::warn!("RTL-SDR: {e}; trying again ({tries} of {APPLY_TRIES})");
-                tries += 1;
-                std::thread::sleep(APPLY_RETRY_GAP);
-                while ep.pending() < in_flight {
-                    ep.submit(ep.allocate(xfer_bytes));
+            loop {
+                match apply(dev, &pending, &mut odd_carry) {
+                    Ok(()) => {
+                        if was_unapplied {
+                            tracing::info!("RTL-SDR: the settings refused before went in now");
+                        }
+                        break;
+                    }
+                    Err(e) if tries >= APPLY_TRIES => {
+                        tracing::warn!(
+                            "RTL-SDR: {e}; not taken after {tries} tries, again in {} ms",
+                            UNAPPLIED_RETRY.as_millis()
+                        );
+                        unapplied = Some((pending.clone(), Instant::now() + UNAPPLIED_RETRY));
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!("RTL-SDR: {e}; trying again ({tries} of {APPLY_TRIES})");
+                        std::thread::sleep(APPLY_RETRY_GAP * (1u32 << (tries - 1)));
+                        tries += 1;
+                        while ep.pending() < in_flight {
+                            ep.submit(ep.allocate(xfer_bytes));
+                        }
+                    }
                 }
             }
             publish_gain(shared, dev);
@@ -310,8 +340,11 @@ fn pump(
 /// A control write the dongle refused (an "endpoint stalled" now and then) is tried again
 /// this many times before the setting is given up: a retune left half done puts the receiver
 /// in noise that a scanner takes for a transmission, and holds on for ever.
-const APPLY_TRIES: u32 = 5;
+/// Gaps of 20, 40, 80, 160 and 320 ms: over 600 ms in all before the set is put aside.
+const APPLY_TRIES: u32 = 6;
 const APPLY_RETRY_GAP: Duration = Duration::from_millis(20);
+/// How often a set put aside is tried again, until it goes in.
+const UNAPPLIED_RETRY: Duration = Duration::from_millis(500);
 
 fn publish_gain(shared: &Arc<Shared>, dev: &Device) {
     let v = dev.effective_gain_db().map(|db| (db * 10.0).round() as i64).unwrap_or(-1);

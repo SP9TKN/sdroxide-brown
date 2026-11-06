@@ -16,7 +16,7 @@
 use std::time::Duration;
 
 use nusb::MaybeFuture;
-use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient};
+use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient, TransferError};
 use sdroxide_types::RtlSdrDevice;
 
 use crate::error::{Error, Result};
@@ -24,6 +24,13 @@ use crate::error::{Error, Result};
 /// librtlsdr's control-transfer timeout. Generous — a healthy dongle answers in
 /// microseconds — but a wedged one must not hang the DSP thread forever.
 const CTRL_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// A control write the dongle stalls (its I2C master answering for a tuner that did not take
+/// the bytes) is sent again this many times, this far apart, before the error goes up. Every
+/// write here is a plain register write, so sending it twice does no harm, and redoing the one
+/// write is far cheaper than redoing the whole retune above.
+const WRITE_STALL_RETRIES: u32 = 3;
+const WRITE_STALL_GAP: Duration = Duration::from_millis(3);
 
 /// The interface and alternate setting the RTL2832U streams on.
 const INTERFACE: u8 = 0;
@@ -408,20 +415,35 @@ impl UsbDev {
     /// A vendor control-OUT with the `wValue`/`wIndex` given verbatim.
     pub fn write_array_raw(&self, value: u16, index: u16, data: &[u8]) -> Result<()> {
         tracing::trace!("ctrl out value={value:#06x} index={index:#06x} <- {data:02x?}");
-        self.iface
-            .control_out(
-                ControlOut {
-                    control_type: ControlType::Vendor,
-                    recipient: Recipient::Device,
-                    request: 0,
-                    value,
-                    index,
-                    data,
-                },
-                CTRL_TIMEOUT,
-            )
-            .wait()
-            .map_err(|source| Error::Transfer { op: "control write", source })
+        let mut stalls = 0;
+        loop {
+            let sent = self
+                .iface
+                .control_out(
+                    ControlOut {
+                        control_type: ControlType::Vendor,
+                        recipient: Recipient::Device,
+                        request: 0,
+                        value,
+                        index,
+                        data,
+                    },
+                    CTRL_TIMEOUT,
+                )
+                .wait();
+            match sent {
+                Err(TransferError::Stall) if stalls < WRITE_STALL_RETRIES => {
+                    stalls += 1;
+                    std::thread::sleep(WRITE_STALL_GAP);
+                }
+                other => {
+                    if stalls > 0 && other.is_ok() {
+                        tracing::debug!("RTL-SDR: control write value={value:#06x} index={index:#06x} went in after {stalls} stall(s)");
+                    }
+                    return other.map_err(|source| Error::Transfer { op: "control write", source });
+                }
+            }
+        }
     }
 
     pub fn read_array(&self, block: Block, addr: u16, len: u16) -> Result<Vec<u8>> {
