@@ -68,6 +68,17 @@ pub(in crate::app) struct TimeShiftUi {
     /// The timeline position under the pointer while it is being dragged.
     scrub: Option<f64>,
     show_list: bool,
+    /// How much of the buffer the timeline shows, in seconds around the
+    /// playing position; 0 is all of it.
+    zoom: f64,
+    /// The timeline's window, held still while it is pressed or dragged —
+    /// centred on the playing position it would move under the pointer.
+    drag_window: Option<(f64, f64)>,
+    /// A time (Unix seconds) clicked on the timeline, and when: the list keeps
+    /// scrolling to it for a moment, while the seek lands and the window follows.
+    scroll_to: Option<(f64, Instant)>,
+    /// The transmission the list was last scrolled to (its start), marked in it.
+    picked: Option<f64>,
     /// What the settings page last learnt about the chosen folder's drive,
     /// and when — asked again every few seconds, not every frame.
     #[cfg(not(target_arch = "wasm32"))]
@@ -91,6 +102,40 @@ fn span_text(secs: f64) -> String {
     } else {
         format!("{} min {:02} s", s / 60, s % 60)
     }
+}
+
+/// The part of the buffer the timeline shows, as positions in it (seconds
+/// after its oldest sample): all of it, or `zoom` seconds around `pos`, kept
+/// inside the buffer.
+fn window(total: f64, pos: f64, zoom: f64) -> (f64, f64) {
+    let total = total.max(0.0);
+    if zoom <= 0.0 || zoom >= total {
+        return (0.0, total);
+    }
+    let w1 = (pos + zoom / 2.0).min(total);
+    let w0 = (w1 - zoom).max(0.0);
+    (w0, w0 + zoom)
+}
+
+/// A channel's own colour, the same one the scanner page gives it: a hue from
+/// its name, at HSL saturation 85 % and lightness 55 %.
+fn channel_colour(name: &str) -> egui::Color32 {
+    let name = if name.is_empty() { "?" } else { name };
+    let h = name.chars().fold(0u32, |h, c| (h * 31 + c as u32) % 360) as f32;
+    let (s, l) = (0.85f32, 0.55f32);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let (r, g, b) = match (h / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    let u = |v: f32| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    egui::Color32::from_rgb(u(r), u(g), u(b))
 }
 
 /// A Unix time as the station's local clock reads it.
@@ -163,6 +208,10 @@ impl SdroxideApp {
         let seek = |cmds: &mut Vec<Command>, to: f64| {
             cmds.push(Command::Playback(PlaybackCommand::Seek(to.clamp(0.0, total))));
         };
+        let win = self
+            .timeshift_ui
+            .drag_window
+            .unwrap_or_else(|| window(total, st.position_s.clamp(0.0, total), self.timeshift_ui.zoom));
 
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(tr!("timeshift-strip-label")).strong().color(crate::theme::ALERT()));
@@ -238,81 +287,113 @@ impl SdroxideApp {
                     cmds.push(Command::Playback(PlaybackCommand::Pause(false)));
                 }
             }
-            let n = self.timeshift_ui.marks.len();
+            let (a, b) = (oldest + win.0, oldest + win.1);
+            let n = self.timeshift_ui.marks.iter().filter(|m| m.end_s >= a && m.start_s <= b).count();
             if crate::chrome::chip(ui, self.timeshift_ui.show_list, tr!("timeshift-list", n = n)).clicked() {
                 self.timeshift_ui.show_list = !self.timeshift_ui.show_list;
             }
+            ui.add_space(6.0);
+            let all = tr!("timeshift-zoom-all");
+            for (label, zoom) in [(all.as_str(), 0.0), ("1 h", 3600.0), ("10 min", 600.0), ("2 min", 120.0)] {
+                if crate::chrome::chip(ui, self.timeshift_ui.zoom == zoom, label)
+                    .on_hover_text(tr!("timeshift-zoom-hint"))
+                    .clicked()
+                {
+                    self.timeshift_ui.zoom = zoom;
+                }
+            }
         });
 
-        self.timeshift_timeline(ui, oldest, total, pos, cmds);
+        self.timeshift_timeline(ui, oldest, total, pos, win, cmds);
 
         if self.timeshift_ui.show_list {
-            self.timeshift_list(ui, oldest, total, at, cmds);
+            self.timeshift_list(ui, oldest, total, at, win, cmds);
         }
         if let Some(f) = &st.fault {
             ui.label(RichText::new(f).size(10.5).color(crate::theme::ALERT()));
         }
     }
 
-    /// The whole buffer as a bar: transmissions as marks, the playback position
-    /// as a line. Click or drag to go anywhere.
+    /// The buffer as a bar — all of it, or the window around the playing
+    /// position: transmissions in their channel's colour, the playback position
+    /// as a line. Click or drag to go anywhere; the list then shows that time.
     fn timeshift_timeline(
         &mut self,
         ui: &mut egui::Ui,
         oldest: f64,
         total: f64,
         pos: f64,
+        win: (f64, f64),
         cmds: &mut Vec<Command>,
     ) {
         let w = ui.available_width().max(120.0);
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click_and_drag());
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 3.0, crate::theme::INPUT_BG());
         painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0, crate::theme::LINE()), egui::StrokeKind::Inside);
         if total <= 0.0 {
             return;
         }
-        let x_of = |t: f64| rect.left() + ((t / total).clamp(0.0, 1.0) as f32) * rect.width();
+        let (w0, w1) = win;
+        let span = (w1 - w0).max(1e-3);
+        let x_of = |t: f64| rect.left() + (((t - w0) / span).clamp(0.0, 1.0) as f32) * rect.width();
         let band = egui::Rangef::new(rect.top() + 5.0, rect.bottom() - 5.0);
+        let font = egui::FontId::proportional(9.5);
         for m in &self.timeshift_ui.marks {
             let (a, b) = (m.start_s - oldest, m.end_s - oldest);
-            if b < 0.0 || a > total {
+            if b < w0 || a > w1 {
                 continue;
             }
             let (x0, x1) = (x_of(a), x_of(b).max(x_of(a) + 1.0));
-            painter.rect_filled(
-                egui::Rect::from_x_y_ranges(egui::Rangef::new(x0, x1), band),
-                0.0,
-                crate::theme::CYAN_DIM(),
-            );
+            let r = egui::Rect::from_x_y_ranges(egui::Rangef::new(x0, x1), band);
+            painter.rect_filled(r, 0.0, channel_colour(&m.name));
+            if x1 - x0 > 60.0 && !m.name.is_empty() {
+                painter.with_clip_rect(r.intersect(rect)).text(
+                    egui::pos2(x0 + 3.0, r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &m.name,
+                    font.clone(),
+                    egui::Color32::BLACK,
+                );
+            }
         }
-        // Hour ticks, so the bar reads as a clock.
-        let first_hour = (oldest / 3600.0).ceil() * 3600.0;
-        let mut h = first_hour;
-        while h < oldest + total {
-            let x = x_of(h - oldest);
+        // Ticks every minute, ten minutes, hour or six hours, whichever gives a
+        // handful, so the bar reads as a clock.
+        let step = [60.0, 600.0, 3600.0, 21600.0].into_iter().find(|s| span / s <= 12.0).unwrap_or(21600.0);
+        let mut tick = ((oldest + w0) / step).ceil() * step;
+        while tick < oldest + w1 {
+            let x = x_of(tick - oldest);
             painter.line_segment(
                 [egui::pos2(x, rect.bottom() - 4.0), egui::pos2(x, rect.bottom())],
                 egui::Stroke::new(1.0, crate::theme::gray(120)),
             );
-            h += 3600.0;
+            tick += step;
         }
-        let x = x_of(pos);
-        painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            egui::Stroke::new(2.0, crate::theme::ALERT()),
-        );
-        let to_pos = |p: egui::Pos2| (((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64) * total;
+        if pos >= w0 && pos <= w1 {
+            let x = x_of(pos);
+            painter.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                egui::Stroke::new(2.0, crate::theme::ALERT()),
+            );
+        }
+        let to_pos = |p: egui::Pos2| w0 + (((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64) * span;
         if let Some(p) = resp.hover_pos() {
             let t = to_pos(p);
+            let slack = span * 0.004;
             let near = self
                 .timeshift_ui
                 .marks
                 .iter()
-                .find(|m| m.start_s - oldest <= t + total * 0.004 && m.end_s - oldest >= t - total * 0.004);
+                .find(|m| m.start_s - oldest <= t + slack && m.end_s - oldest >= t - slack);
             let mut text = local(oldest + t, true);
             if let Some(m) = near {
-                text.push_str(&format!("\n{:.4} MHz  {}", m.dial_hz / 1e6, m.name));
+                text.push_str(&format!(
+                    "\n{}  ·  {}  ·  {:.4} MHz  ·  {}",
+                    local(m.start_s, false),
+                    span_text(m.end_s - m.start_s),
+                    m.dial_hz / 1e6,
+                    m.name
+                ));
             }
             resp.clone().on_hover_text_at_pointer(text);
         }
@@ -325,36 +406,113 @@ impl SdroxideApp {
             let to = resp.interact_pointer_pos().map(to_pos).or(self.timeshift_ui.scrub);
             if let Some(to) = to {
                 cmds.push(Command::Playback(PlaybackCommand::Seek(to)));
+                // The list follows: shown, scrolled to that time.
+                self.timeshift_ui.show_list = true;
+                self.timeshift_ui.scroll_to = Some((oldest + to, Instant::now()));
             }
             self.timeshift_ui.scrub = None;
+            self.timeshift_ui.drag_window = None;
+        } else if resp.is_pointer_button_down_on() || resp.dragged() {
+            self.timeshift_ui.drag_window.get_or_insert(win);
+        } else {
+            self.timeshift_ui.drag_window = None;
         }
+        // The window's two ends.
+        let small = |s: String| RichText::new(s).size(10.0).color(crate::theme::gray(140));
+        ui.horizontal(|ui| {
+            ui.label(small(local(oldest + w0, span > 3600.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let right = if w1 >= total - 2.0 { tr!("timeshift-at-live") } else { local(oldest + w1, span > 3600.0) };
+                ui.label(small(right));
+            });
+        });
     }
 
-    /// The transmissions in the buffer, newest first; a click plays one.
-    fn timeshift_list(&mut self, ui: &mut egui::Ui, oldest: f64, total: f64, at: f64, cmds: &mut Vec<Command>) {
-        let marks: Vec<Mark> =
-            self.timeshift_ui.marks.iter().rev().filter(|m| m.end_s >= oldest).take(400).cloned().collect();
-        if marks.is_empty() {
+    /// The transmissions on the timeline — its whole window, newest first; a
+    /// click plays one. Drawn row by row as they scroll into view, so a day
+    /// of a busy band costs no more than a few minutes of it.
+    fn timeshift_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        oldest: f64,
+        total: f64,
+        at: f64,
+        win: (f64, f64),
+        cmds: &mut Vec<Command>,
+    ) {
+        use crate::theme::ThemedScroll;
+        const ROW: f32 = 18.0;
+        let (a, b) = (oldest + win.0, oldest + win.1);
+        let ts = &mut self.timeshift_ui;
+        let rows: Vec<usize> =
+            (0..ts.marks.len()).rev().filter(|&i| ts.marks[i].end_s >= a && ts.marks[i].start_s <= b).collect();
+        if rows.is_empty() {
             ui.label(RichText::new(tr!("timeshift-list-empty")).size(10.5).color(crate::theme::gray(140)));
             return;
         }
-        egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
-            egui::Grid::new("timeshift-marks").num_columns(4).spacing([14.0, 2.0]).striped(true).show(ui, |ui| {
-                for m in &marks {
-                    let here = at >= m.start_s - 0.5 && at <= m.end_s + 0.5;
-                    let when = RichText::new(local(m.start_s, true)).monospace().size(11.0);
-                    let when = if here { when.color(crate::theme::ALERT()).strong() } else { when };
-                    if ui.add(egui::Label::new(when).sense(egui::Sense::click())).clicked() {
-                        cmds.push(Command::Playback(PlaybackCommand::Seek(
-                            (m.start_s - oldest - 0.5).clamp(0.0, total),
-                        )));
-                    }
-                    ui.label(RichText::new(span_text(m.end_s - m.start_s)).size(10.5).color(crate::theme::gray(160)));
-                    ui.label(RichText::new(format!("{:.4}", m.dial_hz / 1e6)).monospace().size(11.0));
-                    ui.label(RichText::new(&m.name).size(11.0).color(crate::theme::CYAN_DIM()));
-                    ui.end_row();
+        let mut area = egui::ScrollArea::vertical().id_salt("timeshift-list").max_height(180.0).auto_shrink([false, true]);
+        // After a click on the timeline: kept scrolled to the transmission
+        // nearest that time for a moment, while the seek lands and a zoomed
+        // window moves to it.
+        if let Some((to, when)) = ts.scroll_to {
+            if when.elapsed() > Duration::from_millis(1500) {
+                ts.scroll_to = None;
+            }
+            let off = |m: &Mark| if to >= m.start_s && to <= m.end_s { 0.0 } else { (m.start_s - to).abs().min((m.end_s - to).abs()) };
+            if let Some((k, &i)) = rows.iter().enumerate().min_by(|x, y| off(&ts.marks[*x.1]).total_cmp(&off(&ts.marks[*y.1])))
+            {
+                ts.picked = Some(ts.marks[i].start_s);
+                let pitch = ROW + ui.spacing().item_spacing.y;
+                area = area.vertical_scroll_offset((k as f32 * pitch - 90.0 + ROW / 2.0).max(0.0));
+            }
+        }
+        let picked = ts.picked;
+        let marks = &ts.marks;
+        area.show_rows_themed(ui, ROW, rows.len(), |ui, range| {
+            for k in range {
+                let i = rows[k];
+                let m = &marks[i];
+                let (r, resp) =
+                    ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
+                let p = ui.painter_at(r);
+                if picked == Some(m.start_s) {
+                    p.rect_filled(r, 2.0, crate::theme::ALERT().gamma_multiply(0.30));
+                } else if resp.hovered() {
+                    p.rect_filled(r, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                } else if k % 2 == 1 {
+                    p.rect_filled(r, 0.0, ui.visuals().faint_bg_color);
                 }
-            });
+                let here = at >= m.start_s - 0.5 && at <= m.end_s + 0.5;
+                let text = ui.visuals().text_color();
+                let y = r.center().y;
+                let mono = egui::FontId::monospace(11.0);
+                let (when_colour, when_x) = (if here { crate::theme::ALERT() } else { text }, r.left() + 4.0);
+                p.text(egui::pos2(when_x, y), egui::Align2::LEFT_CENTER, local(m.start_s, true), mono.clone(), when_colour);
+                p.text(
+                    egui::pos2(r.left() + 116.0, y),
+                    egui::Align2::LEFT_CENTER,
+                    span_text(m.end_s - m.start_s),
+                    egui::FontId::proportional(10.5),
+                    crate::theme::gray(160),
+                );
+                p.text(
+                    egui::pos2(r.left() + 186.0, y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{:.4}", m.dial_hz / 1e6),
+                    mono,
+                    text,
+                );
+                p.text(
+                    egui::pos2(r.left() + 252.0, y),
+                    egui::Align2::LEFT_CENTER,
+                    &m.name,
+                    egui::FontId::proportional(11.0),
+                    channel_colour(&m.name),
+                );
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    cmds.push(Command::Playback(PlaybackCommand::Seek((m.start_s - oldest - 0.5).clamp(0.0, total))));
+                }
+            }
         });
     }
 
@@ -566,5 +724,18 @@ mod tests {
         // ...and from just after its start, to the one before.
         assert_eq!(neighbour(&marks, 10.5, false).map(|m| m.start_s), Some(1.0));
         assert_eq!(neighbour(&marks, 1.5, false), None);
+    }
+
+    #[test]
+    fn the_timeline_window_stays_inside_the_buffer() {
+        assert_eq!(window(1000.0, 500.0, 0.0), (0.0, 1000.0));
+        assert_eq!(window(1000.0, 500.0, 2000.0), (0.0, 1000.0));
+        assert_eq!(window(1000.0, 500.0, 100.0), (450.0, 550.0));
+        assert_eq!(window(1000.0, 10.0, 100.0), (0.0, 100.0));
+        assert_eq!(window(1000.0, 990.0, 100.0), (900.0, 1000.0));
+        // The scanner page's colour for the same name: hsl(h,85%,55%).
+        assert_eq!(channel_colour(""), channel_colour("?"));
+        let c = channel_colour("SR9P");
+        assert!(c.r() != c.g() || c.g() != c.b());
     }
 }
