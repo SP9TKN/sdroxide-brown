@@ -88,6 +88,10 @@ struct Shared {
     label: Mutex<Option<Option<String>>>,
     /// Blocks dropped because the decoder's queue was full, for the log.
     dropped: AtomicU64,
+    /// This carrier (the last one, once it has gone) was proved digital...
+    carrier_proved: AtomicBool,
+    /// ...and speech came out of the decoder during it.
+    carrier_speech: AtomicBool,
 }
 
 pub(crate) struct DsdLink {
@@ -255,6 +259,13 @@ impl DsdLink {
         }
     }
 
+    /// What the decoder made of the carrier that is on or has just gone: `None`
+    /// when it never proved it digital, else whether it heard speech in it.
+    pub(crate) fn heard_speech(&self) -> Option<bool> {
+        (self.enabled && self.shared.carrier_proved.load(Ordering::Relaxed))
+            .then(|| self.shared.carrier_speech.load(Ordering::Relaxed))
+    }
+
     /// What to show the operator, when that has changed since the last call.
     pub(crate) fn take_label(&self) -> Option<Option<String>> {
         self.shared.label.try_lock().ok()?.take()
@@ -316,6 +327,8 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
             quiet = 0;
             digital_samples = 0;
             proved_here = false;
+            shared.carrier_proved.store(false, Ordering::Relaxed);
+            shared.carrier_speech.store(false, Ordering::Relaxed);
             carrier_system = None;
             start_known = known.get(&freq).is_some_and(|t| t.elapsed().is_ok_and(|e| e < KNOWN_FOR));
         } else if !carrier {
@@ -331,6 +344,9 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
         quiet = if done.proofs > 0 { 0 } else { quiet + block.len() };
         let proved = presence.update(block.len(), done.proofs);
         proved_here |= proved && carrier;
+        if proved_here {
+            shared.carrier_proved.store(true, Ordering::Relaxed);
+        }
         if proved && carrier && carrier_system.is_none() {
             carrier_system = st.system;
         }
@@ -388,6 +404,11 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
             log_line(&dir, &format!("{mhz:.4} held through {gap_ms} ms without proof, {ms} ms into the carrier"));
         }
         if digital {
+            // Speech, not the decoder's silence: data and control bursts give none at all.
+            let speech = |s: &[i16]| s.iter().any(|v| v.unsigned_abs() > 300);
+            if proved_here && (speech(&held_a) || speech(&held_b) || speech(&a) || speech(&b)) {
+                shared.carrier_speech.store(true, Ordering::Relaxed);
+            }
             if let Ok(mut f) = shared.fifo.lock() {
                 f.push(&held_a, &held_b);
                 f.push(&a, &b);

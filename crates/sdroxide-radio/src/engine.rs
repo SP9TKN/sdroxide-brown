@@ -12998,7 +12998,18 @@ impl Engine {
         if let Err(e) = self.store.save_timeshift_config(&cfg) {
             self.notice(&format!("The I/Q buffer settings could not be saved: {e}"));
         }
+        // Only what the list shows changed: the recording carries on as it was.
+        let view_only = {
+            let mut c = cfg.clone();
+            c.hide_voiceless = self.timeshift_cfg.hide_voiceless;
+            c == self.timeshift_cfg
+        };
         self.timeshift_cfg = cfg;
+        if view_only {
+            self.state.timeshift.config = self.timeshift_cfg.clone();
+            self.emit_state();
+            return;
+        }
         self.restart_timeshift();
     }
 
@@ -13028,6 +13039,7 @@ impl Engine {
         } else {
             String::new()
         };
+        let heard = (!open && self.ts_sent.open).then(|| self.dsd.heard_speech()).flatten();
         let Some(rec) = self.timeshift.as_mut() else { return };
         if retuned {
             let tune = crate::timeshift::format::Tune {
@@ -13042,6 +13054,10 @@ impl Engine {
                 self.ts_sent =
                     TsSent { told: true, center, dial, mode: Some(mode), mem, gain, open: self.ts_sent.open };
             }
+        }
+        // A digital transmission is marked with whether speech was heard in it.
+        if let Some(speech) = heard {
+            rec.send(crate::timeshift::Msg::Kind(if speech { "voice" } else { "data" }));
         }
         if open != self.ts_sent.open && rec.send(crate::timeshift::Msg::Gate(open)) {
             self.ts_sent.open = open;

@@ -50,6 +50,9 @@ pub enum Msg {
     Tune(Tune),
     /// The squelch opened (`true`) or closed.
     Gate(bool),
+    /// What the transmission closing next was: "voice" or "data" (digital,
+    /// no speech heard). Sent just before its `Gate(false)`.
+    Kind(&'static str),
 }
 
 /// How a recorder is set up. Changing any of it means a new recorder.
@@ -194,6 +197,8 @@ struct Worker {
     preroll_base: Option<Tune>,
     /// The transmission open now: when it started, where.
     mark_open: Option<(i64, f64, String)>,
+    /// What the open transmission was, once the engine has said (`Msg::Kind`).
+    mark_kind: &'static str,
     /// Bytes on disk, kept up to date as files are written and deleted.
     disk_bytes: u64,
     /// The oldest minute on disk, as of the last tidy-up.
@@ -227,6 +232,7 @@ impl Worker {
             preroll_samples: 0,
             preroll_base: None,
             mark_open: None,
+            mark_kind: "",
             disk_bytes,
             oldest_minute: None,
             raw_lately: 0,
@@ -358,6 +364,7 @@ impl Worker {
                 self.tune = Some(tune.clone());
                 self.output(Item::Tune(tune));
             }
+            Msg::Kind(kind) => self.mark_kind = kind,
             Msg::Gate(open) => {
                 if open == self.gate_open {
                     return;
@@ -376,6 +383,7 @@ impl Worker {
                         .map(|t| (t.dial_hz, t.name.clone()))
                         .unwrap_or((0.0, String::new()));
                     self.mark_open = Some((t, dial, name));
+                    self.mark_kind = "";
                     if self.cfg.squelch_mode {
                         self.start_active();
                     }
@@ -410,7 +418,7 @@ impl Worker {
             if end_ms - start_ms >= MIN_MARK_MS {
                 let _ = format::append_mark(
                     &self.cfg.dir,
-                    &MarkLine { start_ms, end_ms, dial_hz: dial, name },
+                    &MarkLine { start_ms, end_ms, dial_hz: dial, name, kind: self.mark_kind.to_string() },
                 );
             }
         }

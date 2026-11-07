@@ -2261,8 +2261,11 @@ use sdroxide_types::{
 /// v279: `PlaybackCommand::Power` appended (the web page switches a buffer
 /// playback radio on and off). A downstream (fork) change.
 /// `PROTO_VERSION` 278 -> 279, `VERSION_BYTE` 0x62 -> 0x63.
-pub const PROTO_VERSION: u16 = 279;
-const VERSION_BYTE: u8 = 0x63;
+/// v280: `TimeShiftConfig` gains `hide_voiceless: bool` last (digital
+/// transmissions with no speech left off the buffer's list). A downstream
+/// (fork) change. `PROTO_VERSION` 279 -> 280, `VERSION_BYTE` 0x63 -> 0x64.
+pub const PROTO_VERSION: u16 = 280;
+const VERSION_BYTE: u8 = 0x64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {

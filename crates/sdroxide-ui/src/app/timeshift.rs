@@ -27,6 +27,8 @@ pub(in crate::app) struct Mark {
     pub end_s: f64,
     pub dial_hz: f64,
     pub name: String,
+    /// Digital with no speech heard in it (the fifth column says "data").
+    pub data: bool,
 }
 
 /// The lines of `transmissions.tsv`: start and end in Unix ms, the dial in Hz,
@@ -34,7 +36,7 @@ pub(in crate::app) struct Mark {
 pub(in crate::app) fn parse_marks(text: &str) -> Vec<Mark> {
     text.lines()
         .filter_map(|l| {
-            let mut it = l.splitn(4, '\t');
+            let mut it = l.splitn(5, '\t');
             let start: i64 = it.next()?.parse().ok()?;
             let end: i64 = it.next()?.parse().ok()?;
             let dial: f64 = it.next()?.parse().ok()?;
@@ -43,6 +45,7 @@ pub(in crate::app) fn parse_marks(text: &str) -> Vec<Mark> {
                 end_s: end as f64 / 1000.0,
                 dial_hz: dial,
                 name: it.next().unwrap_or("").trim().to_string(),
+                data: it.next().is_some_and(|k| k.trim() == "data"),
             })
         })
         .collect()
@@ -177,7 +180,12 @@ impl SdroxideApp {
         let cfg = sdroxide_config::Store::radio(from).load_timeshift_config();
         let dir = sdroxide_config::timeshift_radio_dir(&cfg, from);
         let text = std::fs::read_to_string(dir.join("transmissions.tsv")).unwrap_or_default();
-        self.timeshift_ui.marks = parse_marks(&text);
+        let mut marks = parse_marks(&text);
+        // Left off the list, the timeline and the steps, as the receiver's settings say.
+        if cfg.hide_voiceless {
+            marks.retain(|m| !m.data);
+        }
+        self.timeshift_ui.marks = marks;
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -619,6 +627,8 @@ impl SdroxideApp {
                 cfg.mode = TimeShiftMode::Squelch;
             }
         });
+        ui.checkbox(&mut cfg.hide_voiceless, tr!("timeshift-hide-voiceless"))
+            .on_hover_text(tr!("timeshift-hide-voiceless-hint"));
         if rate > 96_000.0 {
             let raw = rate * 2.0 * cfg.hours() as f64 * 3600.0;
             let text = if ratio_now > 0.0 {
@@ -712,9 +722,10 @@ mod tests {
 
     #[test]
     fn the_list_reads_and_the_steps_find_their_neighbours() {
-        let marks = parse_marks("1000\t3000\t145500000\tSR9P\n10000\t12500\t438125000\tSR9US [DMR]\nbad line\n");
+        let marks = parse_marks("1000\t3000\t145500000\tSR9P\n10000\t12500\t438125000\tSR9US [DMR]\tdata\nbad line\n");
         assert_eq!(marks.len(), 2);
         assert_eq!(marks[1].name, "SR9US [DMR]");
+        assert!(marks[1].data && !marks[0].data);
         assert_eq!(marks[0].start_s, 1.0);
         // Forward from before the first, and from inside it.
         assert_eq!(neighbour(&marks, 0.0, true).map(|m| m.start_s), Some(1.0));

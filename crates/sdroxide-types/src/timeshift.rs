@@ -37,6 +37,10 @@ pub struct TimeShiftConfig {
     /// How much is kept, in hours: 12 to 96 in steps of 12 (see [`Self::hours`]).
     pub hours: u16,
     pub mode: TimeShiftMode,
+    /// Leave the digital transmissions in which the decoder heard no speech
+    /// (data and control bursts) off the buffer's list and timeline. They are
+    /// still recorded, and marked so: turned off, they show again.
+    pub hide_voiceless: bool,
 }
 
 impl Default for TimeShiftConfig {
@@ -46,6 +50,7 @@ impl Default for TimeShiftConfig {
             dir: String::new(),
             hours: 24,
             mode: TimeShiftMode::Continuous,
+            hide_voiceless: false,
         }
     }
 }

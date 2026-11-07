@@ -538,6 +538,9 @@ pub struct MarkLine {
     pub end_ms: i64,
     pub dial_hz: f64,
     pub name: String,
+    /// Digital ones only: "voice", or "data" when no speech was heard. Empty
+    /// for the rest, and on lines written before it was kept.
+    pub kind: String,
 }
 
 fn clean(s: &str) -> String {
@@ -546,18 +549,23 @@ fn clean(s: &str) -> String {
 
 pub fn append_mark(dir: &Path, m: &MarkLine) -> io::Result<()> {
     let mut f = OpenOptions::new().create(true).append(true).open(dir.join(MARKS_FILE))?;
-    writeln!(f, "{}\t{}\t{:.0}\t{}", m.start_ms, m.end_ms, m.dial_hz, clean(&m.name))
+    if m.kind.is_empty() {
+        writeln!(f, "{}\t{}\t{:.0}\t{}", m.start_ms, m.end_ms, m.dial_hz, clean(&m.name))
+    } else {
+        writeln!(f, "{}\t{}\t{:.0}\t{}\t{}", m.start_ms, m.end_ms, m.dial_hz, clean(&m.name), clean(&m.kind))
+    }
 }
 
 pub fn parse_marks(text: &str) -> Vec<MarkLine> {
     text.lines()
         .filter_map(|l| {
-            let mut it = l.splitn(4, '\t');
+            let mut it = l.splitn(5, '\t');
             Some(MarkLine {
                 start_ms: it.next()?.parse().ok()?,
                 end_ms: it.next()?.parse().ok()?,
                 dial_hz: it.next()?.parse().ok()?,
                 name: it.next().unwrap_or("").to_string(),
+                kind: it.next().unwrap_or("").trim().to_string(),
             })
         })
         .collect()
