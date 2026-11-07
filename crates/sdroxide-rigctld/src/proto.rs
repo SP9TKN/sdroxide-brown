@@ -12,7 +12,7 @@
 //! every value is labelled, and the block always ends `RPRT n`.
 
 use sdroxide_types::{
-    Command, CwPeak, Direction, Mode, NrLevel, NrStrength, RigctldConfig, RxId, Vfo,
+    Command, CwPeak, Direction, Mode, NrLevel, NrStrength, PlaybackCommand, RigctldConfig, RxId, Vfo,
 };
 
 use crate::state::{
@@ -708,12 +708,55 @@ fn dispatch(
                         return out.finish(EINVAL, false);
                     };
                     let mut cfg = st.scanner.clone();
-                    cfg.skip.retain(|&s| s != id);
-                    if op == "EXCL" {
-                        cfg.skip.push(id);
+                    // A memory already skipped stays where it is in the list.
+                    if !(op == "EXCL" && cfg.skip.contains(&id)) {
+                        cfg.skip.retain(|&s| s != id);
+                        if op == "EXCL" {
+                            cfg.skip.push(id);
+                        }
                     }
                     if cfg != st.scanner {
                         cmds.push(Command::SetScannerConfig(cfg));
+                    }
+                }
+                // Ours: an I/Q buffer playback, for the scanner's web page. `g TS` reads
+                // where it is: the buffer's oldest sample (Unix s), the position and the
+                // length (s), paused, the dial (Hz), and whether a client keeps it going.
+                // `g TS SEEK <s>`, `g TS PAUSE <0|1>` and `g TS LISTEN <s>` steer it;
+                // LISTEN keeps it playing for that long, renewed while the page listens,
+                // so a page that goes away without a word lets it stop by itself.
+                "TS" => {
+                    let Some(ts) = st.timeshift else { return out.finish(ENAVAIL, false) };
+                    let num = |i: usize| args.get(i).and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite());
+                    match args.get(1).map(|s| s.to_ascii_uppercase()).unwrap_or_default().as_str() {
+                        "" => {
+                            out.value(
+                                "Time Shift",
+                                format!(
+                                    "{} {:.2} {:.2} {} {:.0} {}",
+                                    ts.oldest_unix,
+                                    ts.position_s,
+                                    ts.total_s,
+                                    ts.paused as u8,
+                                    ts.freq_hz,
+                                    ts.listening as u8
+                                ),
+                            );
+                            return out.finish(OK, true);
+                        }
+                        "SEEK" => match num(2) {
+                            Some(s) => cmds.push(Command::Playback(PlaybackCommand::Seek(s.clamp(0.0, ts.total_s.max(0.0))))),
+                            None => return out.finish(EINVAL, false),
+                        },
+                        "PAUSE" => match num(2) {
+                            Some(v) => cmds.push(Command::Playback(PlaybackCommand::Pause(v != 0.0))),
+                            None => return out.finish(EINVAL, false),
+                        },
+                        "LISTEN" => match num(2) {
+                            Some(s) => cmds.push(Command::Playback(PlaybackCommand::Listen(s.clamp(0.0, 120.0)))),
+                            None => return out.finish(EINVAL, false),
+                        },
+                        _ => return out.finish(EINVAL, false),
                     }
                 }
                 "" => return out.finish(EINVAL, false),
@@ -1218,6 +1261,39 @@ mod tests {
         // An edge may go 24 kHz from the carrier, so 25 kHz across is not clipped.
         let (_, wide) = run_with("M FM 25000", &s, &RigctldConfig::default());
         assert_eq!(wide, vec![Command::SetFilter { rx: RxId::Main, lo: -12500.0, hi: 12500.0 }]);
+    }
+
+    /// `g TS` reads and steers an I/Q buffer playback, and is refused elsewhere.
+    #[test]
+    fn timeshift_playback_over_g_ts() {
+        use crate::state::TimeShiftPlay;
+        let cfg = RigctldConfig::default();
+        assert_eq!(run("g TS").0, "RPRT -11\n");
+        let ts = TimeShiftPlay {
+            oldest_unix: 1_700_000_000,
+            position_s: 120.5,
+            total_s: 3600.0,
+            paused: false,
+            freq_hz: 145_500_000.0,
+            listening: true,
+        };
+        let s = RigState { timeshift: Some(ts), ..st() };
+        assert_eq!(run_with("g TS", &s, &cfg).0, "1700000000 120.50 3600.00 0 145500000 1\n");
+        assert_eq!(
+            run_with("g TS SEEK 4000", &s, &cfg).1,
+            vec![Command::Playback(PlaybackCommand::Seek(3600.0))]
+        );
+        assert_eq!(run_with("g TS PAUSE 1", &s, &cfg).1, vec![Command::Playback(PlaybackCommand::Pause(true))]);
+        assert_eq!(run_with("g TS LISTEN 15", &s, &cfg).1, vec![Command::Playback(PlaybackCommand::Listen(15.0))]);
+        assert_eq!(run_with("g TS SEEK x", &s, &cfg).0, "RPRT -1\n");
+    }
+
+    /// A memory already skipped stays where it is in the skip list.
+    #[test]
+    fn excluding_a_skipped_memory_changes_nothing() {
+        let mut s = st();
+        s.scanner.skip = vec![5, 7, 9];
+        assert!(run_with("g EXCL 5", &s, &RigctldConfig::default()).1.is_empty());
     }
 
     #[test]

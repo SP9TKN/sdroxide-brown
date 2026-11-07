@@ -173,6 +173,11 @@ pub enum PlaybackCommand {
     /// pause the operator sees: releasing it carries on from the same place.
     /// Appended last: this enum rides the wire.
     Hold(bool),
+    /// Keep an I/Q buffer playback going for this many seconds whatever its tab
+    /// does (0 lets go at once): the scanner's web page listening. It renews this
+    /// every few seconds while it listens, so a page that goes away without a
+    /// word lets the playback stop by itself. Appended last: this enum rides the wire.
+    Listen(f64),
 }
 
 /// Where playback is, for the transport bar. `None` on the state when nothing

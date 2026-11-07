@@ -3740,6 +3740,9 @@ struct Engine {
     ts_ui_hold: bool,
     ts_unwatched: bool,
     ts_hold_sent: bool,
+    /// Until when the scanner's web page keeps the playback going
+    /// (`PlaybackCommand::Listen`, renewed every few seconds while it listens).
+    ts_web_until: Option<Instant>,
     /// The operator's persisted scanner settings. What the scanner is *doing*
     /// lives in `state.scan`, which every client already receives.
     scan_cfg: sdroxide_types::ScannerConfig,
@@ -5396,6 +5399,7 @@ fn engine_thread(
         ts_ui_hold: false,
         ts_unwatched: false,
         ts_hold_sent: false,
+        ts_web_until: None,
         scan_cfg,
         scan: None,
         scan_db: Vec::new(),
@@ -12589,6 +12593,12 @@ impl Engine {
                 self.ts_ui_hold = h;
                 self.apply_ts_hold();
             }
+            PlaybackCommand::Listen(secs) => {
+                self.ts_web_until = (secs > 0.0)
+                    .then(|| Instant::now() + Duration::from_secs_f64(secs.min(120.0)));
+                self.apply_ts_hold();
+                self.emit_state();
+            }
             PlaybackCommand::Stop => self.stop_playback(),
             PlaybackCommand::Delete { name } => {
                 if let Err(why) = self.delete_recording(&name) {
@@ -12953,7 +12963,12 @@ impl Engine {
         if self.caps.driver != "timeshift" {
             return;
         }
-        let want = self.ts_ui_hold || self.ts_unwatched;
+        // The web page listening keeps it going whatever the tab does; its time
+        // runs out by itself when the page stops renewing it.
+        if self.ts_web_until.is_some_and(|t| Instant::now() >= t) {
+            self.ts_web_until = None;
+        }
+        let want = (self.ts_ui_hold || self.ts_unwatched) && self.ts_web_until.is_none();
         if want != self.ts_hold_sent
             && self.source.playback_control(&PlaybackCommand::Hold(want)).is_ok()
         {
@@ -15004,6 +15019,17 @@ impl Engine {
             volume: rx.volume,
             scanning: self.state.scan.running,
             scanner: self.scan_cfg.clone(),
+            timeshift: (self.caps.driver == "timeshift")
+                .then_some(self.state.playback.as_ref())
+                .flatten()
+                .map(|p| sdroxide_rigctld::TimeShiftPlay {
+                    oldest_unix: p.stamp.map_or(0, |s| s.unix),
+                    position_s: p.position_s,
+                    total_s: p.duration_s.unwrap_or(0.0),
+                    paused: p.paused,
+                    freq_hz: p.stamp.map_or(0.0, |s| s.freq_hz),
+                    listening: self.ts_web_until.is_some(),
+                }),
             mic_gain: self.state.tx.mic_gain,
             band: self.state.band,
             muted: rx.muted,

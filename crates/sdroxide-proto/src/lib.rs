@@ -2255,8 +2255,11 @@ use sdroxide_types::{
 /// v277: `PlaybackCommand::Hold` appended (a buffer playback held while its
 /// tab is not on show). A downstream (fork) change, v262 before the merge.
 /// `PROTO_VERSION` 276 -> 277, `VERSION_BYTE` 0x5E -> 0x61.
-pub const PROTO_VERSION: u16 = 277;
-const VERSION_BYTE: u8 = 0x61;
+/// v278: `PlaybackCommand::Listen` appended (a buffer playback kept going for the
+/// scanner's web page, for a few seconds at a time). A downstream (fork) change.
+/// `PROTO_VERSION` 277 -> 278, `VERSION_BYTE` 0x61 -> 0x62.
+pub const PROTO_VERSION: u16 = 278;
+const VERSION_BYTE: u8 = 0x62;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {

@@ -6,6 +6,22 @@ use sdroxide_types::{
     SQUELCH_OPEN_DB, Vfo,
 };
 
+/// Where an I/Q buffer playback stands, as `g TS` reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TimeShiftPlay {
+    /// The buffer's oldest sample, Unix seconds: position 0.
+    pub oldest_unix: i64,
+    /// Seconds into the buffer.
+    pub position_s: f64,
+    /// Seconds the buffer holds; position == total is live.
+    pub total_s: f64,
+    pub paused: bool,
+    /// The dial at the position.
+    pub freq_hz: f64,
+    /// Whether a client keeps it playing (`g TS LISTEN`).
+    pub listening: bool,
+}
+
 /// What the protocol layer needs to answer a query. Refreshed by the engine on
 /// every state change; client threads only ever read it.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +46,9 @@ pub struct RigState {
     pub scanning: bool,
     /// The scanner's settings, so a memory can be taken out of the scan or put back.
     pub scanner: sdroxide_types::ScannerConfig,
+    /// An I/Q buffer playback on this radio, for the unadvertised `g TS` the
+    /// scanner's web page steers it with. `None` on every other front end.
+    pub timeshift: Option<TimeShiftPlay>,
     /// 0.0..=1.0, reported as Hamlib's `MICGAIN`.
     pub mic_gain: f32,
     /// Current band, so `vfo_op BAND_UP`/`BAND_DOWN` know where to step from.
@@ -97,6 +116,7 @@ impl Default for RigState {
             xit_hz: 0,
             drive: 0.0,
             scanning: false,
+            timeshift: None,
             scanner: sdroxide_types::ScannerConfig::default(),
             volume: 0.5,
             mic_gain: 0.5,

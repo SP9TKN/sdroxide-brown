@@ -290,7 +290,8 @@ impl PlaybackSource {
             PlaybackCommand::Open { .. }
             | PlaybackCommand::Stop
             | PlaybackCommand::Delete { .. }
-            | PlaybackCommand::Hold(_) => {}
+            | PlaybackCommand::Hold(_)
+            | PlaybackCommand::Listen(_) => {}
         }
         Ok(())
     }
