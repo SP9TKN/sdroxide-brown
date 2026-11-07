@@ -6438,6 +6438,9 @@ struct RigDigest {
     /// The CW peak filter: on, width and gain by bit pattern — `APF`.
     cw_peak: Option<(bool, u32, u32)>,
     ranges: (usize, usize),
+    /// An I/Q buffer playback: oldest sample, position and length in quarter
+    /// seconds, paused, dial by bit pattern, a web page listening — `g TS`.
+    timeshift: Option<(i64, i64, i64, bool, u64, bool)>,
 }
 
 impl RigDigest {
@@ -6476,6 +6479,10 @@ impl RigDigest {
                 .map(|g| (g.value.to_bits(), g.min.to_bits(), g.max.to_bits())),
             cw_peak: s.cw_peak.map(|p| (p.on, p.width_hz.to_bits(), p.gain_db.to_bits())),
             ranges: (s.rx_ranges.len(), s.tx_ranges.len()),
+            timeshift: s.timeshift.map(|p| {
+                ((p.oldest_unix), (p.position_s * 4.0).round() as i64, (p.total_s * 4.0).round() as i64,
+                 p.paused, p.freq_hz.to_bits(), p.listening)
+            }),
         }
     }
 }
@@ -15135,6 +15142,19 @@ impl Engine {
                 .rigctld_cw_peak()
                 .map(|p| (p.on, p.width_hz.to_bits(), p.gain_db.to_bits())),
             ranges: (self.caps.freq_ranges_rx.len(), self.caps.freq_ranges_tx.len()),
+            timeshift: (self.caps.driver == "timeshift")
+                .then_some(self.state.playback.as_ref())
+                .flatten()
+                .map(|p| {
+                    (
+                        p.stamp.map_or(0, |s| s.unix),
+                        (p.position_s * 4.0).round() as i64,
+                        (p.duration_s.unwrap_or(0.0) * 4.0).round() as i64,
+                        p.paused,
+                        p.stamp.map_or(0.0, |s| s.freq_hz).to_bits(),
+                        self.ts_web_until.is_some(),
+                    )
+                }),
         }
     }
 
