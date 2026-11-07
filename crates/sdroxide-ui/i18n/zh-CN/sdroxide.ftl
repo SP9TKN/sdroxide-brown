@@ -818,7 +818,7 @@ settings-servers-t-127-0-0-1-reaches-2 = 127.0.0.1 可到达本机上的客户�
 settings-servers-t-12060-port-n1mm-s-documentation = 12060 是 N1MM 文档推荐的端口
 settings-servers-station-name = 电台站点名称
 settings-servers-what-n1mm-calls-stationname-name = N1MM 所称的 StationName：发送该数据包的计算机名称。日志软件借此区分不同的操作位置。
-settings-servers-cw-panel-s-copy-plain = 将 CW 面板的文字以纯文本形式发送，每段稳定后作为一个 UDP 数据报发送——用于电台站点控制器、日志软件的 CW 窗口或脚本。没有协议：监听方只需追加接收到的内容（可尝试 nc -ul 9999）。只发送已确定的文字，从不发送解码器仍在修正的尾部。每台电台有各自的开关。
+settings-servers-cw-panel-s-copy-plain = 将 CW 面板的文字以纯文本形式发送，每段稳定后作为一个 UDP 数据报发送——用于电台站点控制器、日志软件的 CW 窗口或脚本。没有协议：监听方只需追加接收到的内容（可尝试 nc -ul 9998）。只发送已确定的文字，从不发送解码器仍在修正的尾部。每台电台有各自的开关。
 settings-servers-apply = {" "}应用{" "}
 settings-servers-persist-re-open-broadcast-sockets = 保存并（重新）打开广播套接字
 settings-servers-hamlib-rigctld-server = Hamlib rigctld 服务器
@@ -2734,10 +2734,6 @@ setup-fox-signals = Fox 信号
 setup-once = {" "}同时
 setup-simultaneous-transmissions-spaced-60-hz = 同时发射，彼此相隔 60 Hz。它们共用发射机的功率，因此信号越多，每个信号就越弱。
 setup-tx-audio = 发射音频
-
-    This level belongs to this mode alone. A mode you have never set starts from the FM figure, and the sideband modes start from their own — so a deviation set for 1200 baud never lands on FT8.
-
-    This level belongs to this mode alone: FT8, RTTY, PSK and MCW each keep their own, because they do not load a modulator the same way. The same rail is on the transmit strip, where you can reach it while you are transmitting.
 setup-deviation-fm = 频偏，FM
 setup-drive-ssb = 驱动，SSB
 setup-grid = 网格
@@ -2821,8 +2817,6 @@ sstv-auto = 自动
 sstv-signal = 信号
 sstv-station-sending-mode-sdroxide-does = 有电台正在发送一种 sdroxide 不支持的模式。信号和调谐都正常——只是没有针对此模式的解码器。你这一端无需做任何处理。
 sstv-listening = 正在收听……
-sstv-restart-rx = 重新开始接收
-sstv-abandon-picture-being-received-listen = 放弃正在接收的图片，并收听下一个帧头。适用于以错误模式开始解码的发射——否则接收机会一直锁定在该模式上，直到它结束。
 sstv-callsign-last-station-sent-fsk = 上一个电台在图片之后以 FSK ID 发送的呼号。
 sstv-tx-slant = 发射倾斜
 sstv-transmit-clock-trim-ppm-remove = 发射时钟微调（ppm），用于消除对方解码器上的倾斜
@@ -3204,7 +3198,7 @@ wefax-finished-charts-collect-here = 完成的图表会收集在这里。
 wefax-delete-chart = 删除此图表
 wefax-loading = 加载中……
 wefax-stations = 电台
-wefax-broadcast-radiofax-schedules-picking-one = 广播无线电传真时刻表——选择其中一项即可调谐表盘
+wefax-broadcast-radiofax-schedules-picking-one = 广播无线电传真时刻表——选择其中一项即可调谐表盘并设定行速
 wefax-frequencies-are-published-carrier-dial = 频率为公布的载波；表盘位于其下方 1.9 kHz，此操作已为你完成。时刻表会变化，电台也会停播——请将其作为开始查找的地方，而不是时间表。
 wefax-delete-chart-store = 从存储中删除此图表
 wefax-newer = ◀ 较新
@@ -3487,7 +3481,6 @@ qo100-write-converter-lnb-offset-puts = 写入变频器/LNB 偏移，使信标�
 qo100-write-converter-lnb-offset-puts-2 = 写入变频器/LNB 偏移，使跟踪器的估计值对应到 10489.750 MHz，然后重新打开接收机——与“设置 ▸ 电台 ▸ 应用”所造成的短暂中断相同
 qo100-waiting-second-crc-valid-frame = 等待第二个 CRC 校验通过的帧，然后才提供写入此项——仅一次锁定可能只是偶然匹配
 qo100-write-corrected-converter-lnb-offset = 写入校正后的变频器/LNB 偏移并重新打开接收机——短暂中断，与“设置 ▸ 电台 ▸ 应用”所造成的相同
-qo100-decoder-runs-receiving-station-readout = 解码器在接收电台上运行——其读数不会发送给远程客户端
 qo100-starting = 正在启动……
 qo100-searching-first-window-fills-after = 正在搜索——第一个窗口约 24 秒后填满，然后重复
 
@@ -4002,7 +3995,7 @@ navtex-character-phase-locked-signal-being = 字符相位已锁定——正在�
 navtex-characters-whose-first-copy-was = 首次副本已损坏、取自五个时隙之后的重复副本的字符，以及两份副本都已损坏的字符。NAVTEX 的每个字符都会发送两次；这就是它全部的纠错手段。
 navtex-swap-mark-space-tones-signal = 交换标记音和空号音，适用于在另一个边带上接收到的信号。关闭即为信道频率上的上边带，这也是该服务所有已发布的调谐说明所采用的方式。
 navtex-starting-navtex-receiver = 正在启动 NAVTEX 接收机……
-navtex-nothing-yet-station-transmits-ten = 尚无内容——电台每四小时发射十分钟
+navtex-nothing-yet-station-transmits-ten = 尚无内容——电台在预定时段发射，部分电台在有警报时随时发射
 navtex-cut-short = 被提前切断
 navtex-message = 消息
 navtex-time-day-stated-message-utc = 消息中所述的时刻（UTC）：仅供显示
@@ -4589,7 +4582,6 @@ macros-most = { $value } 为最多
 
 ## navtex: messages with values (src/app/panels/navtex.rs)
 
-navtex-repaired-lost = 已修复 { $repaired } · 丢失 { $lost }
 navtex-characters-lost = 丢失 { $lost } 个字符
 
 ## packet: messages with values (src/app/panels/packet.rs)
@@ -5334,17 +5326,6 @@ navtex-hunting-hint =
 
 navtex-sensitivity-hint =
     灵敏度：解码器锁定并保持信号的难易程度。
-navtex-loss-limit-hint =
-    两份副本均不可读的连续时隙数，超过后同步将被丢弃。
-navtex-disagree-limit-hint =
-    两份副本均已解析但内容不一致的连续时隙数，超过后同步将被丢弃。
-
-    自动使用参考阈值 (0)，即出厂行为。
-
-    + 接受更弱或噪声更大的信号；- 等待更干净的信号再宣告同步，这样可避免把噪声读成字符。
-
-    与音量无关：NAVTEX 是 FSK，灰度来自音调，而不是信号强度。
-
 navtex-auto-hint = 恢复为参考阈值 (0)。启用时高亮显示。
 
 navtex-tune-dial-usb-below-channel = 在此调谐拨盘（USB，比信道低 1.710 kHz）。
@@ -5725,26 +5706,9 @@ wefax-centre = 居中
 
 wefax-centre-hint = 将拨盘微调 { $sign }{ $off } Hz，使副载波重新回到 1900 Hz，接收机偏了 { $off } Hz，这会使图表变成白页。
 
-wefax-sensitivity-hint =
-    灵敏度：解码器开始并保持图表的难易程度。
-
-    自动使用由图表自身相位信号测得的阈值，即参考值 0。
-
-    + 接受更弱、更淡或噪声更大的图表；- 等待干净的信号再开始。
-
-    与音量和对比度无关：传真是调频的，灰度来自 1500 / 2300 Hz 音调，而不是信号强度。
-
-wefax-auto-hint = 恢复为参考阈值 (0)，由解码器自己的测量负责。启用时高亮显示。
-
 wefax-auto-start-hint = 听到 300 Hz (IOC 576) 或 675 Hz 起始音时开始一幅图表；如果起始音在衰落中或载波下丢失，则在收到几秒相位信号时开始。下一次发射到来时，无论是否先有停止音，都会结束正在进行的图表并为新图表定相。信道上的载波不会触发任何开始。
 
 wefax-fit = 适应
-
-wefax-rotate-180 = 旋转 180°
-
-wefax-rotate-hint = 将屏幕上的图表旋转 180°，用于上下颠倒到达的图片。只转动您看到的图片；之后请保存以保留旋转结果。
-
-wefax-rotate-unavailable-hint = 将屏幕上的图表旋转 180°。图表完整后才可用，旋转仍在到达的图片会使其错乱。
 
 wefax-save-chart-hint = 将屏幕上的图表按已到达的部分保存到本计算机
 
@@ -7868,11 +7832,7 @@ sstv-keep-dial-off-hint = 关：选择 SSTV 时，若你距离任一 SSTV 频率
 
 sstv-clear-rx = 清除接收
 
-sstv-clear-rx-hint = 清除“实时”视图中当前显示的图片。解码器继续运行；要放弃正在接收的图片并等待下一个帧头，请使用“重启接收”。
-
-sstv-sensitivity-hint = 调整送入 SSTV 解码器的信号电平。0 = 当前的自动电平（自动）。负值衰减，正值增强。点击“自动”可回到自动电平。
-
-sstv-auto-level-hint = 回到自动电平（参考值 0）并停用手动调整。启用时高亮显示。
+sstv-clear-rx-hint = 丢弃图片——已完成的与画到一半的都一样——并等待下一个帧头。
 
 sstv-audio-present-no-header = 有音频 · 尚无 SSTV 帧头
 
@@ -8857,7 +8817,6 @@ sessionqso-include-cw = 包含CW
 
 decodes-live-log = 实时日志
 
-decodes-setup = ⚙ 设置
 
 schedule-colour-all = 颜色
 
@@ -8905,7 +8864,6 @@ tx-bands-notice-new = 所有波段的发射均已关闭。请选择此电台发�
 
 tx-bands-notice-carried = 您的发射波段是从上一版本沿用的。在您检查并确认一次之前，发射仍被禁止。由于存在损坏电台的风险，请仔细检查每个选项。
 
-tx-bands-ptt-off = 此波段的发射已关闭，或发射波段尚未确认（设置 → 电台 → 发射波段）。
 
 adsbmap-surface-asphalt = 沥青
 
@@ -8971,3 +8929,305 @@ schedule-col-site = 发射站
 schedule-col-local = 本地
 
 tx-bands-off = { $band } 上的发射已关闭：您的设置不允许此波段，因此您的发射机不适合在此波段上发射。（每次会话最多显示 { $max } 次。）
+
+tx-off-band = 禁止发射 — { $freq } MHz（{ $band }）不是已确认的发射频段。请在 设置 → 电台 → 发射频段 中勾选并确认。
+
+tx-off-unconfirmed = 禁止发射 — 此电台的发射频段尚未确认。请在 设置 → 电台 → 发射频段 中检查并确认。
+
+aircraft-hover-lookup-retry = 无响应，{ $s } 秒后重试
+
+adsbmap-airport-navaids-head = 机场内的无线电导航设施
+
+adsbmap-airport-no-freq = 该机场未公布频率
+
+topbar-preset-right-click = 右键单击可修改此预设
+
+topbar-preset-edit = 编辑预设
+
+topbar-preset-label = 标签
+
+topbar-preset-label-hint = 按钮上显示的文字，最多 8 个字符。
+
+topbar-preset-lo = 下限
+
+topbar-preset-hi = 上限
+
+topbar-preset-use-current = 使用当前值
+
+topbar-preset-use-current-hint = 采用接收机当前滤波器的边沿
+
+topbar-preset-save = 保存
+
+topbar-preset-reset = 重置
+
+topbar-preset-reset-hint = 恢复此模式的内置预设
+
+topbar-preset-cancel = 取消
+wefax-schedule = 时刻表
+wefax-schedule-hint = 在浏览器中打开 { $station } 发布的时刻表，含图卡与 UTC 时间。
+
+tx-bands-check-again = 重新确认
+
+tx-bands-check-again-hint = 撤回确认以便重新检查列表。更改任何频段都会自动这样做。
+
+settings-radio-hpsdr-diversity = ADC 2 上的第二天线（分集）
+
+settings-radio-hpsdr-diversity-hint = 将板上的两个 ADC 作为一对同步数据流传输：第一根天线接 ADC 1，第二根接 ADC 2。Cancel 可消除本地噪声源，Combine 可弥补衰落。需要固件支持 Diversity 的 Protocol 2 板卡（例如 v0.7.0 起的 TRX-DUO）和 DDC 1。此时 DDC 2 作为第二天线，不能再作为独立电台。点击 Apply 后生效。
+topbar-bw-hint-title = 调整并记忆滤波器
+
+topbar-bw-hint-body = 单击打开滤波器设置。右键单击预设可修改，单击 M+ 可将当前通带存入您自己的存储。
+
+topbar-preset-memory-hint = 空存储：单击存入当前通带，右键单击手动输入
+
+settings-dyndns = 动态DNS
+
+settings-dyndns-hint = 服务商提供的更新地址，含令牌。留空即关闭：不发送任何内容，程序保持原样。该地址是秘密，永远不会写入日志。
+
+settings-dyndns-address = 地址
+
+settings-dyndns-every = 每隔
+
+settings-dyndns-last = 上次更新 { $when }：{ $answer }
+
+settings-dyndns-off = 已关闭 — 未设置地址，不发送任何内容。
+
+settings-dyndns-waiting = 等待第一次应答…
+
+settings-dyndns-token-note = 地址中含有你的令牌：它以明文保存在 net.json 中，并会发送到连接本站的每个画面。它永远不会写入日志。
+
+publicsdr-mine = 我的
+
+publicsdr-mine-hint = 仅显示你加星的接收机
+
+publicsdr-mine-empty = 还没有加星——点行上的 ☆ 即可把该接收机保存在这里。
+
+publicsdr-star-receiver = 将此接收机保存在“我的”中
+
+publicsdr-unstar-receiver = 从“我的”中移除此接收机
+
+
+sstv-sync-pulses = 同步脉冲
+
+sstv-sync-pulses-hint = 接收机在没有 VIS 头的情况下开始绘制图像前所需的同步脉冲数：多一些在噪声大的频段更稳，少一些能更早接上正在进行的发射。锁定总是从最新的脉冲开始，因此图像不会因此丢失。
+
+sstv-not-saved-not-a-picture = 上一幅图像未保存：那是噪声，不是图像。
+
+sstv-not-saved-no-picture = 上一幅图像未保存：信号中没有图像。
+
+sstv-save-all = 全部保存
+
+sstv-save-all-hint = 保存每一幅完成的图像，包括接收机判定为噪声的那些。默认关闭：过滤器让安静频段的噪声不进画廊，而这是为一幅几乎收不到的图像留的后路。
+
+settings-controls-cw-keeps-the-fine-grid = 在 CW 下无论此项如何设置，点击都按 10 Hz 栅格对齐：CW 信号比面向语音的栅格所能命中的范围更窄。
+
+settings-servers-decoded-cw-udp = 通过 UDP 发送 CW 解码文本
+
+settings-servers-decoded-cw-udp-host-hint = 127.0.0.1 发送给本机上的程序；局域网地址或本子网的广播地址发送给其他机器。
+
+settings-servers-decoded-cw-udp-port-hint = 默认为 9998
+
+windows-clear = 清空
+
+windows-clear-sure = 确定?
+
+windows-clear-hint = 删除所有存储频道。点击两次；文件夹保留。
+
+navtex-copies = 正确 { $direct } · 修复 { $repaired } · 丢失 { $lost }
+
+aircraft-label-selected-altitude = 选定高度
+
+aircraft-label-selected-heading = 选定航向
+
+aircraft-label-qnh = QNH
+
+aircraft-label-airspeed = 空速
+
+aircraft-label-heading = 航向
+
+aircraft-label-autopilot = 自动驾驶
+
+aircraft-label-adsb-version = ADS-B 版本
+
+aircraft-label-accuracy = 精度
+
+aircraft-autopilot-off = 无已接通模式
+aircraft-track-kml = 保存航迹 (KML)
+
+aircraft-track-kml-hover = 将电台为该飞机保存的位置保存为带时间和高度的 Google Earth KML 航迹。长时间无信号会使线条断开。
+
+aircraft-track-kml-saved = 已保存 { $name }。
+
+topbar-changed-cw-peak = CW 峰值
+
+topbar-caption-cw-peak = CW 峰值
+
+topbar-apf-width = 宽度
+
+topbar-apf-gain = 提升
+
+topbar-apf-off-hover = CW 峰值滤波器（APF）：把 CW 音调上的信号提升到噪声和邻近信号之上。点击展开
+
+topbar-apf-on-hover = CW 峰值滤波器：宽 { $width } Hz，将音调提升 { $gain } dB。点击查看设置
+
+topbar-apf-hint = 以 CW 音调为中心并跟随它。位于 AGC 之前；解码器仍然听到原始信号。
+
+topbar-apf-rig-audio-hover = CW 峰值滤波器 — 此电台不可用：您听到的是电台自身的音频，而滤波器作用于这里解调的音频
+
+sondemap-no-sonde-yet = 尚未收到无线电探空仪
+
+aircraft-mode-sonde-hover = 无线电探空仪（RS41，400–406 MHz）— 气象气球及其飞行轨迹
+
+sonde-decoding = 解码中
+
+sonde-decoding-off = 解码器已关闭
+
+sonde-count = 探空仪：{ $n }
+
+sonde-frames = 帧：{ $n }
+
+sonde-channel = 信道
+
+sonde-channel-hover = 要监听的探空仪频率（400–406 MHz）。电台也会调谐到该频率，使信道位于窗口内。
+
+sonde-off-note = 无线电探空仪解码器已关闭。按 SONDE 启动。
+
+sonde-col-serial = 探空仪
+
+sonde-col-alt = 高度
+
+sonde-col-climb = 爬升率
+
+sonde-col-speed = 速度
+
+sonde-col-battery = 电池
+
+sonde-col-heard = 接收
+
+sonde-scan = 扫描
+
+sonde-scan-hover = 不再只听一个信道，而是在整个采样窗口中寻找探空仪，并同时解码最多四个。窗口必须覆盖它们：信道框用于使电台居中。
+settings-audio-radio-out-level = TX混音器电平
+
+settings-audio-radio-out-level-hint = 无线电音频输出设备的ALSA播放电平。为USB设备（SS9900v）提高以触发其VOX。仅Linux。
+
+settings-audio-radio-in-level = RX混音器电平
+
+settings-audio-radio-in-level-hint = 无线电音频输入设备的ALSA采集电平。仅Linux。
+sonde-online = 在线（SondeHub）
+
+sonde-online-hover = 同时显示其他电台收到的探空仪，来自 SondeHub 的公开列表。只读：发送四舍五入到 0.1° 的网格位置和 400 公里半径，不上传任何内容。在您开启之前保持关闭。
+
+sonde-online-count = 在线 { $n } 个
+
+sonde-online-no-grid = 请在数字模式设置中填写您的网格定位，以查看在线探空仪。
+
+sonde-online-failed = SondeHub 没有响应。
+sonde-export = 导出飞行轨迹
+
+sonde-export-kml-hover = 将此探空仪的飞行保存为 KML 轨迹（Google Earth）：时间、经度、纬度、高度（米）
+
+sonde-export-csv-hover = 将此探空仪的飞行保存为可用于电子表格的 CSV：时间、纬度、经度、高度（米）
+
+sonde-export-none = 此探空仪尚无已保存的位置。
+
+sonde-col-temp = æ°”æ¸©
+
+sonde-col-humidity = æ¹¿åº¦
+
+sonde-col-pressure = æ°”åŽ‹
+
+settings-net-broadcast-import-needs-station = 连接到电台以导入。
+
+
+sonde-online-why-signin = 站点要求先登录。
+
+sonde-online-why-busy = 站点已按允许的最高频率查询 SondeHub，请一分钟后再试。
+
+sonde-online-why-upstream = 站点无法连接 SondeHub。
+
+sonde-online-why-unreadable = 返回的内容不是探空仪列表。
+
+sonde-online-why-no-station = 没有可查询的站点，且本页面无法直接访问 SondeHub。
+
+sonde-online-why-http = 响应：HTTP { $n }。
+settings-general-band-plan = 波段计划
+
+settings-general-band-plan-built-in = 内置IARU
+
+settings-general-band-plan-germany-nrw = 德国（NRW，SWL）
+
+settings-general-band-plan-own = 本站自有
+
+settings-general-band-plan-hint = 选择一个随附的波段计划。它会替换 bandplan.json；内置IARU表始终是默认值。
+
+sonde-card-source = 来源
+
+sonde-card-source-radio = 本电台
+
+sonde-card-source-hub = SondeHub（由其他站点接收）
+
+sonde-card-model = 型号
+
+sonde-card-maker = 制造商
+
+sonde-card-variant = 型式
+
+sonde-card-position = 位置
+
+sonde-card-from-you = 距本站
+
+sonde-card-heading = 航向
+
+sonde-card-satellites = 卫星数
+
+sonde-card-snr = 信噪比
+
+sonde-card-station = 接收站
+
+sonde-card-station-position = 接收站位置
+
+sonde-card-antenna = 天线
+
+sonde-card-software = 软件
+
+sonde-card-frames = 已收帧数
+
+sonde-card-open = 在 { $site } 打开
+
+sonde-card-close = 关闭
+
+aircraft-mode-vor-hover = 读取电台所调谐的 VOR 导航台：径向线与摩尔斯识别码
+
+vor-audio-front = 此接收机提供的是已解调的音频；VOR 读取需要原始 I/Q 数据流。
+
+vor-outside-window = 所调谐的频道超出接收机提供的带宽。请将接收机居中于该频道。
+
+vor-not-in-band = 调谐到 VOR 导航台（108.00–117.95 MHz）即可读取其径向线。
+
+vor-locked = 已锁定
+
+vor-no-lock = 未锁定
+
+vor-no-lock-hover = 30 Hz 可变信号或 9960 Hz 基准信号缺失或太弱。此频段的 ILS 航向台永远不会锁定。
+
+vor-ident-heard = 听到的识别码：{ $ident }
+
+vor-ident-waiting = 正在等待识别码（约每 10 秒发送一次）…
+
+vor-charted = 航图：{ $ident } — { $name }
+
+vor-var-depth = 30 Hz 调幅：载波的 { $pct } %
+
+vor-ref-depth = 9960 Hz 调频：载波的 { $pct } %，频偏 ±{ $dev } Hz
+
+vor-caveat = 径向线是接收机相对于导航台的方位，以导航台自身的磁北为基准。不可用于导航。
+
+vor-nearby = 离您电台最近的 VOR
+
+vor-no-grid = 请在数字模式设置中填写您的网格定位符，以列出最近的 VOR。
+
+vor-tune-hover = 用调幅调谐此 VOR
+
+tx-bands-power-hint = 此波段在 Drive 调到最大时的最大功率(瓦)。不清楚请保持为 —。
+
+tx-bands-power-note = 可选。没有功率计的电台会用这些数值在 S 表上以瓦显示发射功率;未填写时,以百分比显示 Drive 设置。

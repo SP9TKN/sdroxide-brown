@@ -949,6 +949,23 @@ pub struct ProgramsFilters {
     pub sort_desc: bool,
 }
 
+/// Everything the PROGRAMS window keeps, in one piece: the filters and sort, the
+/// TOUT chip (inside [`ProgramsFilters`]), the stations it starred, and the
+/// colours. **The station owns it**: a client that talks to a station reads this
+/// from it and writes every change back, so the browser keeps nothing of it and
+/// every screen sees the same window.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProgramsState {
+    pub filters: ProgramsFilters,
+    /// The starred stations, by name — what the waterfall labels are drawn from.
+    pub favourites: Vec<String>,
+    /// The colour of every station's label, if one was chosen.
+    pub colour_all: Option<[u8; 3]>,
+    /// The colour of single stations, by name.
+    pub colours: std::collections::BTreeMap<String, [u8; 3]>,
+}
+
 impl Default for ProgramsFilters {
     fn default() -> Self {
         ProgramsFilters {
@@ -972,6 +989,35 @@ impl Default for ProgramsFilters {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
+    /// Radios with the **docked band/mode selector** on screen, by roster id,
+    /// and whether it was left *showing*.
+    ///
+    /// The key is what matters: present means the operator docked the selector
+    /// for that radio, so it comes back docked on the next start. The value is
+    /// the eye on it — `false` is a dock they docked and then hid, which is a
+    /// state that has to survive too, or the next start shows a dock they had
+    /// put away and offers no chip to put it away again (review, 2026-11-01).
+    ///
+    /// Presentation only, and per radio on purpose: a phone gets no dock at all
+    /// (`band_dock_room` decides), so a station that keeps it open on the shack
+    /// display must not force it on the phone that later connects to the same
+    /// radio. Reported by the SWL users group (2026-11-01): the dock had to be
+    /// opened by hand on every start. The key is the same radio id the view
+    /// state beside it already uses (`view:{id}`) — a station's radios are
+    /// numbered locally.
+    #[serde(default)]
+    pub band_dock_open: std::collections::BTreeMap<u32, bool>,
+
+    /// Public SDRs the operator starred, by **address**.
+    ///
+    /// The address and not the name: it is what a connection is made to and
+    /// what the two directories agree on, while the name and the place are the
+    /// operator's own words and change. A starred receiver that is renamed
+    /// keeps its star; one whose address changes is a different receiver and
+    /// does not.
+    #[serde(default)]
+    pub public_sdr_favourites: Vec<String>,
+
     /// GUI repaint + spectrum frame rate, in frames per second.
     pub frame_rate_fps: u32,
     /// How fast the waterfall scrolls.
@@ -1827,6 +1873,8 @@ impl UiSettings {
 impl Default for UiSettings {
     fn default() -> Self {
         UiSettings {
+            band_dock_open: Default::default(),
+            public_sdr_favourites: Vec::new(),
             // Off: the dial is what every other radio shows, and an operator
             // who has not asked for the change should not find their readout
             // reading differently from the rig beside it.

@@ -27,13 +27,14 @@ use sdroxide_digi::{
 };
 use sdroxide_drm::DrmDemod;
 use sdroxide_dsp::{
-    AdcMeter, Agc, AutoNotch, Binaural, Cessb, ComplexResampler, DcBlock, Ddc, Decimator,
-    DeepFilterNr, Demodulator, Duc, Modulator, MonoResampler, Nco, NeuralNr, NoiseBlanker, Nr2,
-    ParametricEq, ReplayBuffer, SpecBleachNr, SpectralNr, SpectrumAnalyzer, SpeechDetector,
-    StereoResampler, SubToneGen, ToneBurst, channel_target_at, hd_radio_is_am, make_demod,
-    make_modulator,
+    AdcMeter, Agc, AutoNotch, Binaural, Cessb, ComplexResampler, CwPeakFilter, DcBlock, Ddc,
+    Decimator, DeepFilterNr, Demodulator, Duc, Modulator, MonoResampler, Nco, NeuralNr,
+    NoiseBlanker, Nr2, ParametricEq, ReplayBuffer, SpecBleachNr, SpectralNr, SpectrumAnalyzer,
+    SpeechDetector, StereoResampler, SubToneGen, ToneBurst, channel_target_at, hd_radio_is_am,
+    make_demod, make_modulator,
 };
 use sdroxide_hfdl::HfdlController;
+use sdroxide_sonde::SondeBank;
 use sdroxide_ism::{IsmAction, IsmController};
 use sdroxide_nrsc5::{HdDemod, Mode as HdMode};
 use sdroxide_qo100::Qo100Controller;
@@ -48,6 +49,7 @@ use sdroxide_types::{
     TxEqState, TxMeters, Vfo,
 };
 use sdroxide_vdl2::{Vdl2Action, Vdl2Controller};
+use sdroxide_vor::VorDecoder;
 
 use crate::recorder::{Recorder, RecorderFault, RecordingChannels};
 use crate::voice::VoiceKeyer;
@@ -320,7 +322,7 @@ struct PendingUpload {
     at: Instant,
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
@@ -423,6 +425,7 @@ const SWR_TUNE_SETTLE_SAMPLES: u16 = 150;
 /// limit works out to and a second copy of the formula would drift from this
 /// one. Only the grace periods above are the engine's own business — they are
 /// counted in meter samples, which nothing outside this file knows about.
+use sdroxide_types::TxBlock;
 use sdroxide_types::{SWR_LIMIT_MAX, SWR_LIMIT_MIN, swr_tune_limit};
 
 /// Forward power below which an SWR reading is ignored, purely to reject a
@@ -852,6 +855,10 @@ struct RxChain {
     /// Adaptive auto-notch (constant-tone canceller) on the listener audio.
     notch: AutoNotch,
     notch_on: bool,
+    /// The CW peak filter on the listener audio, ahead of the AGC — see
+    /// [`sdroxide_types::RxState::cw_peak`].
+    peak: CwPeakFilter,
+    peak_on: bool,
     /// Spectral noise reduction on the listener audio (after the digital tap).
     nr: SpectralNr,
     /// The libspecbleach port — the other classical engine.
@@ -921,6 +928,8 @@ impl RxChain {
             tap_gain: 1.0,
             notch: AutoNotch::new(),
             notch_on: false,
+            peak: CwPeakFilter::new(),
+            peak_on: false,
             nr: SpectralNr::new(),
             sbnr: SpecBleachNr::new(),
             nr2: Nr2::new(),
@@ -1101,6 +1110,29 @@ impl RxChain {
             );
             self.tap_out.clear();
             self.tap_out.extend(self.audio_buf.iter().map(|s| s * g));
+        }
+
+        // The CW peak filter: a narrow bell on the pitch, CW only. After the
+        // decoder's tap, so the decoders hear what arrived rather than the
+        // operator's filter, and AHEAD of the AGC, so a large lift is levelled
+        // rather than played louder. Centred on the middle of the passband,
+        // which is the sidetone pitch (`sync_cw_filter` keeps it there), so it
+        // follows the pitch. Retuned only when a number changes — see
+        // `CwPeakFilter::configure`.
+        let peak = rx.cw_peak;
+        let peak_on = peak.on && self.mode == Mode::Cw;
+        if peak_on != self.peak_on {
+            if peak_on {
+                self.peak.reset();
+            }
+            self.peak_on = peak_on;
+        }
+        if peak_on {
+            let centre = ((rx.filter_lo + rx.filter_hi) / 2.0).abs();
+            if centre > 0.0 {
+                self.peak.configure(centre, peak.width_hz, peak.gain_db, audio_rate);
+                self.peak.process(&mut self.audio_buf);
+            }
         }
 
         // FM skips the AGC entirely — a true unity bypass, not AgcMode::Off's
@@ -1721,6 +1753,66 @@ impl FeedLine<'_> {
         out.push_str(&format!(",\"text\":\"{}\"}}\n", json_escape(self.text)));
         out
     }
+}
+
+/// How many of the newest VDL2 messages a feed should send now, and the frame
+/// count to remember.
+///
+/// `last` is `None` on the first status after the feed opens: that call sends
+/// nothing and only takes the mark, so switching the feed on does not dump what
+/// was decoded before it existed. A log that has rolled over carries fewer
+/// messages than arrived, and the newer ones are the ones still there — the
+/// alternative, sending the whole log, would repeat messages a consumer has
+/// already had.
+/// What the VOR lane is to do about the dial.
+#[derive(Clone, Copy, PartialEq)]
+enum VorPlan {
+    /// The dial is not on a navigation channel.
+    Off,
+    /// It is, and the lane cannot run here.
+    Blocked(sdroxide_types::VorUnavailable),
+    /// Run on this frequency.
+    Run(f64),
+}
+
+/// The rate the VOR down-converter aims for: the composite reaches 10.5 kHz, so
+/// this leaves room for the filter's skirt.
+const VOR_TARGET_RATE_HZ: f64 = 48_000.0;
+/// The lowest stream that holds a VOR channel with that skirt.
+const VOR_MIN_STREAM_HZ: f64 = 60_000.0;
+/// Half the channel the lane needs about the dial, Hz.
+const VOR_HALF_WIDTH_HZ: f64 = 12_000.0;
+/// A retune of more than this is another beacon, not a nudge of the same.
+const VOR_NEW_BEACON_HZ: f64 = 5_000.0;
+
+fn vdl2_take(len: usize, frames: u64, last: Option<u64>) -> (usize, u64) {
+    let Some(last) = last else { return (0, frames) };
+    let new = frames.saturating_sub(last) as usize;
+    (new.min(len), frames)
+}
+
+/// How many of the newest entries of a bounded log a feed should send now, and
+/// the mark to remember.
+///
+/// `keys` is the log oldest first, one string per entry that identifies it (its
+/// time and its content). `mark` is the key of the newest entry already sent:
+/// `None` on the first status after the feed opens, which sends nothing and only
+/// takes the mark, so switching the feed on does not dump what was decoded
+/// before it existed. A log is rolling: entries leave at the front as new ones
+/// arrive, so a count would lose messages the moment the log is full — the mark
+/// is looked up instead, and what lies after it is new. A mark that is no longer
+/// in the log (it rolled out, or the log was cleared) means everything there
+/// arrived since.
+fn fresh_after_mark(keys: &[String], mark: &mut Option<String>) -> usize {
+    let new = match mark.as_deref() {
+        None => 0,
+        Some(m) => match keys.iter().rposition(|k| k == m) {
+            Some(i) => keys.len() - i - 1,
+            None => keys.len(),
+        },
+    };
+    *mark = Some(keys.last().cloned().unwrap_or_default());
+    new
 }
 
 /// The complete lines that are new in `text`, given the last buffer seen — and
@@ -3274,6 +3366,10 @@ struct Engine {
     /// band plan is only consulted when the dial has actually moved.
     auto_shift_dial: Option<f64>,
     nb: NoiseBlanker,
+    /// When the blanker's count was last reported. Once a second while it is
+    /// on, because a blanker that blanks nothing and one that never fires look
+    /// identical from the outside — see [`NoiseBlanker::read`] and #421.
+    nb_report_at: Instant,
     /// Converter headroom, read straight off the samples the device handed
     /// over. Fed before the blanker and before decimation — see
     /// [`sdroxide_dsp::AdcMeter`], which records why either of those would
@@ -3507,6 +3603,28 @@ struct Engine {
     /// yet, which is different from having said "there is nothing wrong".
     vdl2_idle_sent: Option<Option<String>>,
 
+    /// The VOR lane: the navigation beacon the receiver is parked on, read for
+    /// its radial and its Morse ident.
+    ///
+    /// Not a mode and not a setting. It runs whenever the dial is inside
+    /// 108-118 MHz and the front end delivers raw I/Q around it, in whatever
+    /// mode the operator is listening in, because it takes its own
+    /// down-conversion of the stream and its own envelope detector: the radial
+    /// is a phase, and the listening chain's filters would shift it.
+    vor_ddc: Option<Ddc>,
+    vor: Option<VorDecoder>,
+    vor_buf: Vec<Complex32>,
+    vor_audio: Vec<f32>,
+    /// The channel the decoder was last pointed at.
+    vor_dial_hz: f64,
+    /// The stream rate `vor_ddc` was built to decimate.
+    vor_in_rate: f64,
+    /// Newest reading of the 30 Hz pair.
+    vor_reading: Option<sdroxide_vor::Reading>,
+    /// When the status last went out, and what it said about being up.
+    vor_sent_at: Option<Instant>,
+    vor_sent_state: Option<(bool, Option<sdroxide_types::VorUnavailable>)>,
+
     /// The AIS lane: a fifth window, on the two ship-reporting channels either
     /// side of 162.000 MHz.
     ///
@@ -3593,6 +3711,13 @@ struct Engine {
     /// `state.hfdl` for the same reason `qo100_cfg` is. Read back at startup
     /// from `hfdl.json`.
     hfdl_cfg: sdroxide_types::HfdlSettings,
+    /// Radiosonde (RS41) decoder lanes: one on the chosen channel, or — with
+    /// scan on — one per sonde carrier found in the window, each a 48 kS/s
+    /// downconversion with its own worker; present only while the decoder is
+    /// enabled. See `sdroxide_sonde::SondeBank`.
+    sonde: Option<SondeBank>,
+    /// The stream rate `sonde` was built for.
+    sonde_in_rate: f64,
     /// Open capture file for `--record-iq`, and the interleaving scratch it is
     /// written from.
     iq_rec: Option<std::io::BufWriter<std::fs::File>>,
@@ -3663,6 +3788,8 @@ struct Engine {
     wsjtx: Option<sdroxide_wsjtx::WsjtxUdp>,
     /// The N1MM contactinfo broadcast, if switched on — see [`Engine::sync_n1mm`].
     n1mm: Option<sdroxide_wsjtx::N1mmUdp>,
+    /// The decoded-CW UDP output, if switched on — see [`Engine::sync_cw_text`].
+    cw_text: Option<sdroxide_wsjtx::CwTextUdp>,
     wsjtx_cfg: sdroxide_types::WsjtxConfig,
     /// When the last WSJT-X heartbeat went out (clients time a station out
     /// without one).
@@ -3676,6 +3803,16 @@ struct Engine {
     /// is a rolling window, so a line is what is new since this — see
     /// [`Engine::new_text_lines`].
     text_feed_seen: String,
+    /// Frames the VDL2 feed has already sent. `None` until the first status
+    /// arrives after the feed is opened, so switching it on does not dump the
+    /// log that was decoded before it existed.
+    vdl2_fed: Option<u64>,
+    /// The newest ACARS, DSC and HFDL entry already sent to the decoded-text
+    /// feed ([`fresh_after_mark`]); `None` until the feed has taken its first
+    /// mark.
+    acars_fed: Option<String>,
+    dsc_fed: Option<String>,
+    hfdl_fed: Option<String>,
     /// The band the last tick saw, so a crossing into another one can be told
     /// from the tuning about inside a band that goes on all session. See
     /// [`Engine::poll_band_change`].
@@ -3887,6 +4024,9 @@ struct Engine {
     /// Network cockpit: owns the spot feeds (DX cluster / POTA / SOTA / PSK)
     /// and the lookup/upload worker threads. The engine only drains it.
     spots: sdroxide_net::SpotManager,
+    /// Dynamic DNS: the update worker, which lives here because the name has
+    /// to point at *this* machine's address — see [`crate::dyndns`].
+    dyndns: crate::dyndns::Dyndns,
     /// Winlink radio email: owns the mailbox and the forwarding-session worker.
     /// `None` when the mailbox directory could not be opened, which must not
     /// stop the radio from running — the operator simply gets an error the
@@ -4766,6 +4906,12 @@ fn engine_thread(
     } else {
         hfdl_cfg
     };
+    let sonde_cfg = sdroxide_config::load_sonde_config();
+    state.sonde = if audio_mode {
+        sdroxide_types::SondeSettings { enabled: false, ..sonde_cfg } // wideband-only
+    } else {
+        sonde_cfg
+    };
     let dab_cfg = engine_cfg.store.load_dab_config();
     state.dab = if audio_mode {
         sdroxide_types::DabSettings::OFF // wideband-only, like the rest of the lanes
@@ -5122,6 +5268,7 @@ fn engine_thread(
         burst_unkeys: false,
         auto_shift_dial: None,
         nb: NoiseBlanker::new(),
+        nb_report_at: Instant::now(),
         adc: AdcMeter::new(),
         audio_notch: AutoNotch::new(),
         audio_notch_on: false,
@@ -5195,6 +5342,15 @@ fn engine_thread(
         vdl2_in_rate: 0.0,
         vdl2_cfg,
         vdl2_idle_sent: None,
+        vor_ddc: None,
+        vor: None,
+        vor_buf: Vec::new(),
+        vor_audio: Vec::new(),
+        vor_dial_hz: 0.0,
+        vor_in_rate: 0.0,
+        vor_reading: None,
+        vor_sent_at: None,
+        vor_sent_state: None,
         ais_ddc: None,
         ais: None,
         ais_buf: Vec::new(),
@@ -5226,6 +5382,8 @@ fn engine_thread(
         hfdl_rs: None,
         hfdl_res_buf: Vec::new(),
         hfdl_in_rate: 0.0,
+        sonde: None,
+        sonde_in_rate: 0.0,
         // From `hfdl.json`, as `qo100_cfg` is.
         hfdl_cfg: sdroxide_config::load_hfdl_config(),
         iq_rec,
@@ -5246,11 +5404,16 @@ fn engine_thread(
         ext_voice_armed: false,
         wsjtx: None,
         n1mm: None,
+        cw_text: None,
         wsjtx_cfg: sdroxide_types::WsjtxConfig::default(),
         wsjtx_beat: Instant::now(),
         decode_feed: None,
         decode_udp: String::new(),
         text_feed_seen: String::new(),
+        vdl2_fed: None,
+        acars_fed: None,
+        dsc_fed: None,
+        hfdl_fed: None,
         rigctld: None,
         rigctld_cfg: RigctldConfig::default(),
         rigctld_err: None,
@@ -5339,6 +5502,7 @@ fn engine_thread(
         // pair is folded in below, once the engine owns them.
         vfo_memory: [initial_vfo_memory.clone(), initial_vfo_memory],
         spots: sdroxide_net::SpotManager::new(),
+        dyndns: crate::dyndns::Dyndns::default(),
         winlink: open_mailbox(&sdroxide_types::WinlinkConfig::default()),
         kiss: None,
         packet_port: None,
@@ -5415,6 +5579,7 @@ fn engine_thread(
         engine.sync_ais(); // ...and the shipping lane, likewise
         engine.sync_qo100(); // and the beacon lane, from qo100.json
         engine.sync_hfdl(); // ...and the HFDL lane, likewise
+        engine.sync_sonde(); // ...and the radiosonde lane, likewise
     }
     // This radio's callsign override, read once here so the hot paths never
     // have to touch the file. `SetRadioConfig` is the other writer.
@@ -5432,6 +5597,11 @@ fn engine_thread(
     }
     engine.spots.set_operator(&engine.effective_call(), &engine.report_grid());
     engine.net_cfg = sdroxide_config::load_network_config();
+    // The address, if there is one: from boot, with no screen open, because a
+    // headless station is exactly where this matters.
+    engine
+        .dyndns
+        .set(&engine.net_cfg.dyndns_url, engine.net_cfg.dyndns_interval_minutes());
     let decode_udp = engine.net_cfg.decode_udp.clone();
     engine.set_decode_feed(&decode_udp);
     // Hand the persisted account to the mailbox. Without this the manager keeps
@@ -5681,10 +5851,12 @@ fn engine_thread(
         engine.poll_ism();
         engine.poll_adsb();
         engine.poll_vdl2();
+        engine.poll_vor();
         engine.poll_ais();
         engine.poll_dab();
         engine.poll_qo100();
         engine.poll_hfdl();
+        engine.poll_sonde();
         stall.mark("decoders");
         engine.poll_scanner();
         stall.mark("scanner");
@@ -5807,6 +5979,28 @@ fn engine_thread(
                     // nothing left for the blanker to recognise.
                     if engine.state.noise_blanker {
                         engine.nb.process(&mut buf[..n]);
+                        // Once a second: what it removed, and how close the
+                        // strongest sample came to the bar. On a receiver whose
+                        // stream arrives already filtered (a Kiwi's 20 kHz) this
+                        // is what says whether the blanker is finding nothing or
+                        // finding nothing it recognises (#421).
+                        if engine.nb_report_at.elapsed() >= Duration::from_secs(1) {
+                            engine.nb_report_at = Instant::now();
+                            let r = engine.nb.read();
+                            if r.offered > 0 {
+                                info!(
+                                    "noise blanker: {} of {} samples blanked ({:.2}%), strongest \
+                                     {:.1}x the mean, mean {:.4}, bar {:.0}x, at {:.1} kHz",
+                                    r.blanked,
+                                    r.offered,
+                                    r.share() * 100.0,
+                                    r.peak_ratio,
+                                    r.mean,
+                                    NoiseBlanker::bar(),
+                                    engine.radio_fs / 1000.0
+                                );
+                            }
+                        }
                     }
                     let iq = decimate(engine.decim.as_mut(), &buf[..n], &mut dbuf);
                     engine.process_block(iq, pool.as_ref());
@@ -6224,6 +6418,21 @@ struct RigDigest {
     noise_blanker: bool,
     noise_reduction: bool,
     auto_notch: bool,
+    nr_level: sdroxide_types::NrLevel,
+    squelch: u32,
+    agc: sdroxide_types::AgcMode,
+    /// The CW sidetone pitch, by bit pattern — a client's CW filter is centred
+    /// on it, so a change has to reach the protocol layer.
+    cw_pitch: u32,
+    /// The sampled span and the rate it is divided from, by bit pattern, plus
+    /// whether there is a decimation at all — `SPECTRUM_SPAN` over rigctl.
+    span: u64,
+    device_rate: u64,
+    can_decimate: bool,
+    /// The front-end gain's setting and range, by bit pattern.
+    rf_gain: Option<(u64, u64, u64)>,
+    /// The CW peak filter: on, width and gain by bit pattern — `APF`.
+    cw_peak: Option<(bool, u32, u32)>,
     ranges: (usize, usize),
 }
 
@@ -6250,6 +6459,18 @@ impl RigDigest {
             noise_blanker: s.noise_blanker,
             noise_reduction: s.noise_reduction,
             auto_notch: s.auto_notch,
+            nr_level: s.nr_level,
+            squelch: s.squelch_db.to_bits(),
+            agc: s.agc,
+            cw_pitch: s.cw_pitch_hz.to_bits(),
+            span: s.span_hz.to_bits(),
+            device_rate: s.device_rate_hz.to_bits(),
+            can_decimate: s.can_decimate,
+            rf_gain: s
+                .rf_gain
+                .as_ref()
+                .map(|g| (g.value.to_bits(), g.min.to_bits(), g.max.to_bits())),
+            cw_peak: s.cw_peak.map(|p| (p.on, p.width_hz.to_bits(), p.gain_db.to_bits())),
             ranges: (s.rx_ranges.len(), s.tx_ranges.len()),
         }
     }
@@ -6898,6 +7119,21 @@ impl Engine {
                 d.on_rx_iq(&self.vdl2_buf);
             }
         }
+        // ...and the VOR lane, from the one 50 kHz channel the dial is on. The
+        // detector is the plain magnitude: the decoder wants the envelope with
+        // nothing between, because a filter would delay the 30 Hz and move the
+        // radial by the same angle.
+        if let Some(ddc) = self.vor_ddc.as_mut() {
+            self.vor_buf.clear();
+            ddc.process(iq, &mut self.vor_buf);
+            self.vor_audio.clear();
+            self.vor_audio.extend(self.vor_buf.iter().map(|z| z.norm()));
+            if let Some(d) = self.vor.as_mut() {
+                if let Some(r) = d.push(&self.vor_audio).reading {
+                    self.vor_reading = Some(r);
+                }
+            }
+        }
         // ...and the AIS lane, from 150 kHz around 162.000 MHz. The two
         // channels are split out inside the worker, as VDL2's seven are.
         if let Some(ddc) = self.ais_ddc.as_mut() {
@@ -6942,6 +7178,10 @@ impl Engine {
             if let Some(c) = self.hfdl.as_ref() {
                 c.on_rx_iq(lane);
             }
+        }
+        // ...and the radiosonde decoder lanes, mixed from the wide stream.
+        if let Some(bank) = self.sonde.as_mut() {
+            bank.on_wide_iq(iq, unix_now());
         }
         // Feed TCI clients: the same clean tap the digital decoders use (so
         // muting or turning down sdroxide can't silence somebody's decoder),
@@ -7561,6 +7801,7 @@ impl Engine {
                 self.sync_dab_window();
                 self.sync_qo100_window();
                 self.sync_hfdl_window();
+                self.sync_sonde_window();
                 self.update_tuning();
                 self.emit_state();
             }
@@ -7846,6 +8087,7 @@ impl Engine {
         // the operator's chosen channel never moves with the band, so a retune
         // is just re-seating the mixer.
         self.sync_hfdl_window();
+                self.sync_sonde_window();
         // Re-seat the DDCs on the new centre. Without this the main receiver
         // keeps the offset it had against the old one, which is exactly how a
         // rig-initiated retune ends up demodulating somewhere the readout does
@@ -7978,12 +8220,38 @@ impl Engine {
         }
     }
 
+    /// Start, retarget or stop the decoded-CW UDP output to match its config.
+    /// Its own destination and its own switch, like the N1MM broadcast's.
+    fn sync_cw_text(&mut self) {
+        let cfg = &self.wsjtx_cfg.cw_text;
+        let want = cfg.enabled;
+        if want && self.cw_text.as_ref().is_some_and(|c| c.addr() == cfg.addr()) {
+            return;
+        }
+        let had = self.cw_text.take().is_some();
+        if !want {
+            if had {
+                info!("decoded CW UDP output stopped");
+            }
+            return;
+        }
+        match sdroxide_wsjtx::CwTextUdp::start(cfg) {
+            Ok(c) => self.cw_text = Some(c),
+            Err(e) => {
+                warn!("decoded CW UDP output: {e}");
+                let _ =
+                    self.event_tx.send(RadioEvent::NetStatus(Some(format!("CW text UDP: {e}"))));
+            }
+        }
+    }
+
     /// Start, retarget or stop the WSJT-X UDP broadcast to match its config.
     fn sync_wsjtx(&mut self) {
         // The N1MM broadcast rides the same configuration and the same call
         // sites, so it is kept in step here rather than at a second set of
-        // them that could be forgotten.
+        // them that could be forgotten. The decoded-CW output likewise.
         self.sync_n1mm();
+        self.sync_cw_text();
         let want = self.wsjtx_cfg.enabled;
         let same = self
             .wsjtx
@@ -8144,6 +8412,10 @@ impl Engine {
         // Clocks and buffers belong to the old socket: a new consumer must not
         // inherit half a line from the one before it.
         self.text_feed_seen.clear();
+        self.vdl2_fed = None;
+        self.acars_fed = None;
+        self.dsc_fed = None;
+        self.hfdl_fed = None;
     }
 
     fn send_feed(&self, line: FeedLine<'_>) {
@@ -8171,6 +8443,133 @@ impl Engine {
                 snr_db: Some(f64::from(d.snr_db)),
                 dt: Some(d.dt),
                 text: &d.message,
+            });
+        }
+    }
+
+    /// One line per VDL2 message, from the log the panel shows.
+    ///
+    /// The status carries the whole bounded log rather than the new messages,
+    /// so what goes out is the newest `frames - last` of it — and never more
+    /// than the log still holds, which is what stops a slow consumer from being
+    /// handed the same message twice when the log has rolled over.
+    ///
+    /// The channel a message arrived on is absolute, not an offset from the
+    /// dial: an aircraft's burst is on a fixed frequency whatever this receiver
+    /// is tuned to, so `freq_hz` is reported on its own and `audio_hz` is not
+    /// sent.
+    fn feed_vdl2(&mut self, st: &sdroxide_types::Vdl2Status, dial: f64) {
+        if self.decode_feed.is_none() {
+            return;
+        }
+        let (take, last) = vdl2_take(st.messages.len(), st.frames, self.vdl2_fed);
+        self.vdl2_fed = Some(last);
+        if take > 0 {
+            info!(take, frames = st.frames, "VDL2 feed: sending {take} message(s) over the decoded-text UDP feed");
+        }
+        for m in &st.messages[st.messages.len() - take..] {
+            let text = m.summary();
+            self.send_feed(FeedLine {
+                unix: m.at,
+                kind: "vdl2",
+                mode: "VDL2",
+                dial_hz: dial,
+                freq_hz: m.freq_hz,
+                audio_hz: None,
+                snr_db: Some(f64::from(m.snr_db)),
+                dt: None,
+                text: &text,
+            });
+        }
+    }
+
+    /// One line per ACARS message the HF/VHF ACARS window has decoded since the
+    /// feed opened. A frame whose block check failed is shown in the window but
+    /// not sent: a consumer cannot tell garbled text from a message. The
+    /// channel is the dial, as for a keyboard mode.
+    fn feed_acars(&mut self, st: &sdroxide_types::AcarsStatus, dial: f64) {
+        if self.decode_feed.is_none() {
+            return;
+        }
+        let keys: Vec<String> = st
+            .messages
+            .iter()
+            .map(|m| format!("{}|{}|{}|{}", m.at, m.address, m.label, m.text))
+            .collect();
+        let new = fresh_after_mark(&keys, &mut self.acars_fed);
+        for m in &st.messages[st.messages.len() - new..] {
+            if !m.crc_ok {
+                continue;
+            }
+            let text = format!("{} {} {}", m.address, m.label, m.text).trim().to_string();
+            self.send_feed(FeedLine {
+                unix: m.at,
+                kind: "decode",
+                mode: "ACARS",
+                dial_hz: dial,
+                freq_hz: dial,
+                audio_hz: None,
+                snr_db: None,
+                dt: None,
+                text: &text,
+            });
+        }
+    }
+
+    /// One line per DSC sequence heard since the feed opened, as the DSC window
+    /// summarises it (format, sender MMSI, and the target, or the nature and
+    /// position of a distress). The time is when it was heard, not the sender's.
+    fn feed_dsc(&mut self, st: &sdroxide_types::DscStatus, dial: f64) {
+        if self.decode_feed.is_none() {
+            return;
+        }
+        let keys: Vec<String> =
+            st.messages.iter().map(|h| format!("{}|{}", h.at, h.message.summary())).collect();
+        let new = fresh_after_mark(&keys, &mut self.dsc_fed);
+        for h in &st.messages[st.messages.len() - new..] {
+            let text = h.message.summary();
+            self.send_feed(FeedLine {
+                unix: h.at,
+                kind: "decode",
+                mode: "DSC",
+                dial_hz: dial,
+                freq_hz: dial,
+                audio_hz: None,
+                snr_db: None,
+                dt: None,
+                text: &text,
+            });
+        }
+    }
+
+    /// One line per HFDL event since the feed opened. The log arrives newest
+    /// first, so it is turned around before the mark is looked up. The channel
+    /// is the one the burst came in on, and the SNR is the demodulator's.
+    fn feed_hfdl(&mut self, st: &sdroxide_types::HfdlStatus, dial: f64) {
+        if self.decode_feed.is_none() {
+            return;
+        }
+        let oldest_first: Vec<&sdroxide_types::HfdlDecode> = st.log.iter().rev().collect();
+        let keys: Vec<String> = oldest_first
+            .iter()
+            .map(|e| format!("{}|{}|{}|{}", e.unix, e.freq_khz, e.kind, e.details))
+            .collect();
+        let new = fresh_after_mark(&keys, &mut self.hfdl_fed);
+        for e in &oldest_first[oldest_first.len() - new..] {
+            let text = match &e.gs {
+                Some(gs) => format!("{} {gs}", e.kind),
+                None => e.kind.clone(),
+            };
+            self.send_feed(FeedLine {
+                unix: e.unix,
+                kind: "decode",
+                mode: "HFDL",
+                dial_hz: dial,
+                freq_hz: f64::from(e.freq_khz) * 1000.0,
+                audio_hz: None,
+                snr_db: e.snr_db.map(f64::from),
+                dt: None,
+                text: &text,
             });
         }
     }
@@ -8348,6 +8747,12 @@ impl Engine {
                     // swapped back on the way out.
                     self.wsjtx_status(&s);
                     self.feed_text(&s, dial);
+                    if let Some(a) = &s.acars {
+                        self.feed_acars(a, dial);
+                    }
+                    if let Some(d) = &s.dsc {
+                        self.feed_dsc(d, dial);
+                    }
                     s.config.my_call = self.digi_config.my_call.clone();
                     s.config.my_grid = self.digi_config.my_grid.clone();
                     let _ = self.event_tx.send(RadioEvent::Ft8Status(s));
@@ -8536,6 +8941,11 @@ impl Engine {
                         // is about to put on the air at full power.
                         self.lead_tr_switch();
                         self.source.send_cw(&text);
+                    }
+                }
+                DigiAction::CwText(text) => {
+                    if let Some(out) = self.cw_text.as_ref() {
+                        out.send(&text);
                     }
                 }
                 DigiAction::AbortCw => {
@@ -9883,6 +10293,7 @@ impl Engine {
                         // inside it would otherwise leave the DDC on the old
                         // channel.
                         self.sync_hfdl_window();
+                self.sync_sonde_window();
                     }
                 }
                 self.update_tuning();
@@ -10198,6 +10609,13 @@ impl Engine {
             SetAutoNotch { rx, on } => {
                 self.state.rx[rx.index()].auto_notch = on;
                 self.remember_mode_setting(rx, |p| p.auto_notch = Some(on));
+            }
+            // Clamped on the way in: it is stored in `modeprofiles.json` and
+            // laid on the filter again at every mode change.
+            SetCwPeak { rx, peak } => {
+                let peak = peak.clamped();
+                self.state.rx[rx.index()].cw_peak = peak;
+                self.remember_mode_setting(rx, |p| p.cw_peak = Some(peak));
             }
             SetWfmStereo { rx, on } => {
                 self.state.rx[rx.index()].wfm_stereo = on;
@@ -10700,6 +11118,10 @@ impl Engine {
             }
             DeleteMemory(id) => {
                 self.memories.retain(|m| m.id != id);
+                self.save_memories();
+            }
+            ClearMemories => {
+                self.memories.clear();
                 self.save_memories();
             }
             EditMemory { id, name, freq_hz, mode, repeater, antenna } => {
@@ -11330,6 +11752,16 @@ impl Engine {
                 }
             }
 
+            SetSondeConfig(cfg) => {
+                let cfg = cfg.sane();
+                self.state.sonde = cfg;
+                if let Err(e) = sdroxide_config::save_sonde_config(&cfg) {
+                    warn!("saving radiosonde config: {e}");
+                }
+                // `sync_sonde` hands the new settings to a running bank itself.
+                self.sync_sonde();
+            }
+
             ReloadIsmDecoders => {
                 // Seeded here as well as at startup, so deleting the file to get
                 // the commented example back works without a restart.
@@ -11362,6 +11794,7 @@ impl Engine {
                     warn!("saving network config: {e}");
                 }
                 self.net_cfg = cfg.clone();
+                self.dyndns.set(&cfg.dyndns_url, cfg.dyndns_interval_minutes());
                 let decode_udp = cfg.decode_udp.clone();
                 self.set_decode_feed(&decode_udp);
                 // The mailbox root does not depend on the settings, but the
@@ -13160,10 +13593,182 @@ impl Engine {
         ddc.set_offset_hz(self.state.hfdl.frequency_hz - self.state.center_hz);
     }
 
+    /// Construct or tear down the radiosonde decoder: a bank of fixed-frequency
+    /// lanes like [`Self::sync_hfdl`], mixed from the sample window. The
+    /// channel (or, with scan, the sonde carriers) must lie inside the window;
+    /// the AIRCRAFT window's SONDE button brings the dial there.
+    fn sync_sonde(&mut self) {
+        // Wideband-only, for the same reason as the HFDL lane.
+        if self.audio_mode {
+            self.state.sonde.enabled = false;
+        }
+        match (self.state.sonde.enabled, self.sonde.is_some()) {
+            (true, false) => {
+                self.sonde = Some(SondeBank::new(
+                    self.state.sample_rate,
+                    self.state.center_hz,
+                    self.state.sonde,
+                ));
+                self.sonde_in_rate = self.state.sample_rate;
+                info!(scan = self.state.sonde.scan, "radiosonde decoder started");
+            }
+            (false, true) => {
+                self.sonde = None;
+                info!("radiosonde decoder stopped");
+            }
+            (true, true) => {
+                self.sync_sonde_window();
+                if let Some(b) = self.sonde.as_mut() {
+                    b.set_config(self.state.sonde);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Re-seat the radiosonde mixers after a retune, and rebuild the bank if
+    /// the sample rate feeding it has changed (a `Ddc` bakes its input rate in
+    /// at construction).
+    fn sync_sonde_window(&mut self) {
+        if self.sonde.is_none() {
+            return;
+        }
+        if (self.state.sample_rate - self.sonde_in_rate).abs() >= 1.0 {
+            self.sonde = Some(SondeBank::new(
+                self.state.sample_rate,
+                self.state.center_hz,
+                self.state.sonde,
+            ));
+            self.sonde_in_rate = self.state.sample_rate;
+            info!("radiosonde window rebuilt");
+            return;
+        }
+        if let Some(b) = self.sonde.as_mut() {
+            b.set_center(self.state.center_hz);
+        }
+    }
+
+    /// Drain the radiosonde decoder's latest status and forward it.
+    fn poll_sonde(&mut self) {
+        let now = unix_now();
+        let Some(bank) = self.sonde.as_mut() else { return };
+        let Some(status) = bank.poll(now) else { return };
+        let _ = self.event_tx.send(RadioEvent::SondeStatus(Box::new(status)));
+    }
+
+    /// What the VOR lane should be doing for the dial and the front end as they
+    /// are now.
+    fn vor_plan(&self) -> VorPlan {
+        let dial = self.state.rx_freq_hz();
+        let (lo, hi) = sdroxide_types::VOR_BAND_HZ;
+        if !(lo..=hi).contains(&dial) {
+            return VorPlan::Off;
+        }
+        if self.audio_mode {
+            return VorPlan::Blocked(sdroxide_types::VorUnavailable::AudioFront);
+        }
+        // The channel and a margin either side must be inside what the
+        // down-converter's own filter passes.
+        let reach = self.state.sample_rate * 0.4;
+        if self.state.sample_rate < VOR_MIN_STREAM_HZ
+            || (dial - self.state.center_hz).abs() + VOR_HALF_WIDTH_HZ > reach
+        {
+            return VorPlan::Blocked(sdroxide_types::VorUnavailable::OutsideWindow);
+        }
+        VorPlan::Run(dial)
+    }
+
+    /// Follow the dial, run the VOR lane while it is on a beacon, and tell the
+    /// window what it hears: twice a second while it runs, and once each time
+    /// it starts, stops or is refused.
+    fn poll_vor(&mut self) {
+        let plan = self.vor_plan();
+        match plan {
+            VorPlan::Run(dial) => self.vor_follow(dial),
+            _ => {
+                if self.vor.is_some() {
+                    info!("VOR decoder stopped");
+                }
+                self.vor = None;
+                self.vor_ddc = None;
+                self.vor_buf.clear();
+                self.vor_reading = None;
+            }
+        }
+        let state = match plan {
+            VorPlan::Run(_) => (self.vor.is_some(), None),
+            VorPlan::Blocked(why) => (false, Some(why)),
+            VorPlan::Off => (false, None),
+        };
+        let changed = self.vor_sent_state != Some(state);
+        let due = state.0
+            && self.vor_sent_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(500));
+        if !changed && !due {
+            return;
+        }
+        // Never in the band and nothing said yet: there is nobody to tell.
+        if changed && self.vor_sent_state.is_none() && state == (false, None) {
+            self.vor_sent_state = Some(state);
+            return;
+        }
+        self.vor_sent_state = Some(state);
+        self.vor_sent_at = Some(Instant::now());
+        let (running, unavailable) = state;
+        let mut st = sdroxide_types::VorStatus {
+            running,
+            unavailable,
+            freq_hz: self.vor_dial_hz,
+            ..Default::default()
+        };
+        if let Some(r) = self.vor_reading.filter(|_| running) {
+            st.radial_deg = r.radial_deg;
+            st.var_depth = r.var_depth;
+            st.ref_depth = r.ref_depth;
+            st.deviation_hz = r.ref_deviation_hz;
+            st.locked = r.locked;
+        }
+        st.ident = self.vor.as_ref().and_then(|d| d.ident()).map(str::to_owned);
+        let _ = self.event_tx.send(RadioEvent::VorStatus(Box::new(st)));
+    }
+
+    /// Start the lane on `dial`, or keep it on it after a retune.
+    fn vor_follow(&mut self, dial: f64) {
+        let rate_changed = (self.state.sample_rate - self.vor_in_rate).abs() >= 1.0;
+        if self.vor.is_none() || self.vor_ddc.is_none() || rate_changed {
+            let ddc = Ddc::new(self.state.sample_rate, VOR_TARGET_RATE_HZ);
+            let Ok(decoder) = VorDecoder::new(ddc.out_rate().round() as u32) else {
+                self.vor = None;
+                self.vor_ddc = None;
+                return;
+            };
+            info!(rate = ddc.out_rate(), dial, "VOR decoder started");
+            self.vor_ddc = Some(ddc);
+            self.vor = Some(decoder);
+            self.vor_in_rate = self.state.sample_rate;
+            self.vor_dial_hz = dial;
+            self.vor_reading = None;
+        } else if (dial - self.vor_dial_hz).abs() > VOR_NEW_BEACON_HZ {
+            // Another channel is another beacon: what was heard of the last
+            // one is not evidence about this one. A fine-tuning nudge is not.
+            if let Some(d) = self.vor.as_mut() {
+                d.reset();
+            }
+            self.vor_dial_hz = dial;
+            self.vor_reading = None;
+        }
+        // Re-seated every pass: the offset is measured from the hardware
+        // centre, and a retune of the hardware is what moves that.
+        if let Some(ddc) = self.vor_ddc.as_mut() {
+            ddc.set_offset_hz(dial - self.state.center_hz);
+        }
+    }
+
     /// Drain the HFDL decoder's latest status and forward it.
     fn poll_hfdl(&mut self) {
         let Some(c) = self.hfdl.as_ref() else { return };
         let Some(status) = c.poll() else { return };
+        let dial = self.state.rx_freq_hz();
+        self.feed_hfdl(&status, dial);
         let _ = self.event_tx.send(RadioEvent::HfdlStatus(status));
     }
 
@@ -13770,6 +14375,8 @@ impl Engine {
             st.degraded = degraded.clone();
             st.suggest_center_hz = (unavailable.is_some() || degraded.is_some())
                 .then_some(sdroxide_types::VDL2_PLAN_CENTER_HZ);
+            let dial = self.state.rx_freq_hz();
+            self.feed_vdl2(&st, dial);
             let _ = self.event_tx.send(RadioEvent::Vdl2Status(st));
         }
     }
@@ -14395,7 +15002,6 @@ impl Engine {
             xit_hz: self.state.xit.effective_hz() as i32,
             drive: self.state.tx.drive,
             volume: rx.volume,
-            squelch_db: rx.squelch_db,
             scanning: self.state.scan.running,
             scanner: self.scan_cfg.clone(),
             mic_gain: self.state.tx.mic_gain,
@@ -14405,7 +15011,22 @@ impl Engine {
             active_memory: self.state.active_memory,
             noise_blanker: self.state.noise_blanker,
             noise_reduction: rx.noise_reduction.is_on(),
+            nr_level: rx.noise_reduction,
             auto_notch: rx.auto_notch,
+            squelch_db: rx.squelch_db,
+            agc: rx.agc,
+            cw_pitch_hz: self.cw_pitch_hz(),
+            span_hz: self.state.sample_rate,
+            device_rate_hz: self.radio_fs,
+            can_decimate: !self.audio_mode,
+            rf_gain: self.rigctld_rf_gain().map(|(g, value)| sdroxide_rigctld::RfGain {
+                element: g.name.clone(),
+                min: g.min_db,
+                max: g.max_db,
+                step: g.step_db,
+                value,
+            }),
+            cw_peak: self.rigctld_cw_peak(),
             can_tx: self.caps.is_transmit_capable(),
             rx_ranges: self.caps.freq_ranges_rx.clone(),
             tx_ranges: self.caps.freq_ranges_tx.clone(),
@@ -14466,8 +15087,44 @@ impl Engine {
             noise_blanker: self.state.noise_blanker,
             noise_reduction: rx.noise_reduction.is_on(),
             auto_notch: rx.auto_notch,
+            nr_level: rx.noise_reduction,
+            squelch: rx.squelch_db.to_bits(),
+            agc: rx.agc,
+            cw_pitch: self.cw_pitch_hz().to_bits(),
+            span: self.state.sample_rate.to_bits(),
+            device_rate: self.radio_fs.to_bits(),
+            can_decimate: !self.audio_mode,
+            rf_gain: self
+                .rigctld_rf_gain()
+                .map(|(g, value)| (value.to_bits(), g.min_db.to_bits(), g.max_db.to_bits())),
+            cw_peak: self
+                .rigctld_cw_peak()
+                .map(|p| (p.on, p.width_hz.to_bits(), p.gain_db.to_bits())),
             ranges: (self.caps.freq_ranges_rx.len(), self.caps.freq_ranges_tx.len()),
         }
+    }
+
+    /// The main receiver's CW peak filter, as rigctl's `APF` reports it — or
+    /// `None` where what is heard is the rig's own audio
+    /// ([`Self::filters_at_the_rig`]), which the filter never touches, so
+    /// `APF` is not offered at all.
+    fn rigctld_cw_peak(&self) -> Option<sdroxide_types::CwPeak> {
+        (!self.filters_at_the_rig()).then_some(self.state.rx[0].cw_peak)
+    }
+
+    /// The RX gain stage rigctl's `RF` level drives, and where it is set: the
+    /// device's first, the one the top bar's Gain slider moves, read the same
+    /// way (its minimum until the engine has recorded a setting).
+    fn rigctld_rf_gain(&self) -> Option<(&sdroxide_types::GainElement, f64)> {
+        let g = self.caps.gains.iter().find(|g| g.direction == sdroxide_types::Direction::Rx)?;
+        let value = self
+            .state
+            .gains
+            .iter()
+            .find(|(n, _)| *n == g.name)
+            .map(|(_, v)| *v)
+            .unwrap_or(g.min_db);
+        Some((g, value))
     }
 
     /// Start, stop or rebind the built-in TCI server to match `tci_cfg`.
@@ -15867,6 +16524,16 @@ impl Engine {
                 let _ = self.event_tx.send(held);
             }
         }
+        // Dynamic DNS answers go out as they come: one update an interval, and
+        // the screen shows the provider's word without ever seeing the address.
+        while let Some(a) = self.dyndns.poll() {
+            let _ = self.event_tx.send(RadioEvent::DyndnsAnswer {
+                at_unix: a.at_unix,
+                ok: a.ok,
+                text: a.text,
+            });
+        }
+
         for ev in self.spots.poll() {
             let re = match ev {
                 sdroxide_net::NetEvent::Spots(s) => RadioEvent::Spots(s),
@@ -16448,7 +17115,28 @@ impl Engine {
 
         let mut entry =
             self.stacks.get(&band).and_then(|s| s.first().copied()).unwrap_or_else(|| {
-                let (freq_hz, mode) = band.default_entry();
+                let (freq_hz, default_mode) = band.default_entry();
+                // **A band this receiver has never been on takes the mode it is
+                // already using**, where that band can carry it. The band's own
+                // default is what the band *opens* in — AM on the broadcast
+                // bands — and an operator who listens in USB was being dropped
+                // into AM on every band without a stack of its own, then having
+                // to put the mode back each time. Reported by the SWL users
+                // group (2026-11-01).
+                //
+                // The `accepts_mode` check is the same one below: a band that
+                // cannot carry the mode keeps its own default, which is how
+                // picking the FM broadcast band from USB still lands on WFM.
+                // ...and **not for a decoder that belongs to a service**: ACARS
+                // is on the airband and there is nothing to decode on 70cm, so
+                // keeping it left the operator on "70cm — ACARS" with the panel
+                // still open and no way back but choosing the mode by hand
+                // (#413). A mode an operator can carry to any band still carries.
+                let mode = if band.accepts_mode(rx.mode) && !rx.mode.belongs_to_a_service() {
+                    rx.mode
+                } else {
+                    default_mode
+                };
                 let (filter_lo, filter_hi) = mode.default_filter_at(freq_hz);
                 BandStackEntry { freq_hz, mode, filter_lo, filter_hi }
             });
@@ -16502,18 +17190,23 @@ impl Engine {
             return Some(dbm);
         }
         // Listening to the transceiver behind an attached panadapter receiver:
-        // the main chain is still running, but on the *other* radio's antenna,
-        // and a meter reading a signal nobody is listening to is worse than no
-        // meter. The audio actually being heard is the only honest measurement
-        // left once the rig has declined to report its own.
-        //
-        // Without `cal_offset_db`: that offset is the *attached receiver's*
-        // dBFS→dBm figure, set against its own front end, and the transceiver's
-        // audio is an AGC'd level on a different scale altogether. Adding it
-        // moved the meter by the whole calibration the moment the audio source
-        // switched (issue #427).
+        // the transceiver is only the transmitter and the speaker here — its
+        // own meter is not used (see `PanadapterSource::rx_signal_dbm`) and its
+        // audio is an AGC'd level that says nothing about the RF. The S-meter
+        // is the *attached receiver's*, measured on its I/Q like any SDR and
+        // calibrated with `cal_offset_db`, which is that receiver's own
+        // dBFS→dBm figure. With no audio output there is no main chain, and
+        // the channel power is read off the spectrum instead. The audio level
+        // is the last resort, for a receiver that gives neither.
         if self.caps.rx_audio_external {
-            return Some(self.audio_level_dbfs());
+            let dbfs = match self.main.as_ref().and_then(|c| c.power_dbfs()) {
+                Some(p) => Some(p),
+                None => self.spectrum_channel_dbfs(),
+            };
+            return Some(match dbfs {
+                Some(p) => p - self.source.rx_gain_db().unwrap_or(0.0) + self.cal_offset_db,
+                None => self.audio_level_dbfs(),
+            });
         }
         if let Some(p) = self.main.as_ref().and_then(|c| c.power_dbfs()) {
             let gain = self.source.rx_gain_db().unwrap_or(0.0);
@@ -17354,27 +18047,29 @@ impl Engine {
     /// Why `txf` may not be keyed under the operator's transmit band list, or
     /// `None` when it may. The same test the interface runs before it offers a
     /// PTT, so a refusal here is only ever a route that bypassed the screen.
-    fn tx_band_refusal(&self, txf: f64) -> Option<String> {
+    fn tx_band_refusal(&self, txf: f64) -> Option<TxBlock> {
         if self.tx_bands_open {
             return None;
         }
         let band = Band::containing(txf);
         if !self.tx_bands_confirmed {
-            return Some(
-                "the transmit bands of this radio have not been confirmed — open Settings → \
-                 Transmit bands, check them and confirm"
-                    .to_string(),
-            );
+            return Some(TxBlock::Unconfirmed);
         }
         if !self.tx_band_enable.contains(&band) {
-            return Some(format!(
-                "TX is off for {} ({:.6} MHz) — switch it on in Settings → Transmit bands, \
-                 or go back through listen mode to another band",
-                if band == Band::Gen { "other frequencies" } else { band.label() },
-                txf / 1e6
-            ));
+            return Some(TxBlock::BandOff(band));
         }
         None
+    }
+
+    /// Refuse a key-down that the transmit band list forbids. Typed
+    /// (`RadioEvent::TxRefused`) instead of an English notice, so the screen
+    /// words it in the operator's language; the log keeps an English line.
+    fn deny_tx_band(&mut self, why: TxBlock, txf: f64) {
+        warn!("TX refused: {why:?} at {:.6} MHz", txf / 1e6);
+        self.state.tx.ptt = false;
+        self.state.tx.tune = false;
+        self.release_tx_gate();
+        let _ = self.event_tx.send(RadioEvent::TxRefused(why, txf));
     }
 
     /// Refuse a transmit request, and *say so*.
@@ -18937,6 +19632,7 @@ impl Engine {
             self.sync_dab();
             self.sync_qo100();
             self.sync_hfdl();
+            self.sync_sonde();
         }
         // Re-derive the TCI streams at the new device rate and push a fresh
         // state burst, so connected clients follow the swap.
@@ -19627,7 +20323,7 @@ impl Engine {
             // uplink — never on the band selector, so ALL is no way round it:
             // a frequency outside every band is `Band::Gen`, "Autre".
             if let Some(why) = self.tx_band_refusal(txf) {
-                return self.deny_tx(&why);
+                return self.deny_tx_band(why, txf);
             }
             if !self.caps.is_transmit_capable() {
                 return self.deny_tx("this device cannot transmit");
@@ -19652,7 +20348,10 @@ impl Engine {
             // stay locked either way: they are receive-only everywhere.
             let band = Band::containing(txf);
             let cb_allowed = band == Band::M11 && self.cb_tx_allowed;
-            if self.tx_ham_only && !band.is_amateur() && !cb_allowed {
+            // Only where the operator's band list is bypassed (`tx_bands_open`):
+            // with the list in force it is the single rule, and a ticked and
+            // validated band — a listening band included — may be keyed.
+            if self.tx_bands_open && self.tx_ham_only && !band.is_amateur() && !cb_allowed {
                 return self.deny_tx(&if band == Band::M11 {
                     "11 m (CB) is not an amateur band — turn on \"Allow transmit on 11 m \
                      (CB)\" on Settings → General to work the citizens' band, or pass \
@@ -21351,6 +22050,7 @@ impl Engine {
                 self.sync_dab_window();
                 self.sync_qo100_window();
                 self.sync_hfdl_window();
+                self.sync_sonde_window();
                 true
             }
             Err(e) => {
@@ -21642,7 +22342,7 @@ fn save_image_rx(kind: &str, png: &[u8]) -> Option<String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let name = format!("{kind}-{ts}.png");
+    let name = free_image_name(&dir, kind, ts);
     let path = dir.join(&name);
     match std::fs::write(&path, png) {
         Ok(()) => Some(name),
@@ -21650,6 +22350,59 @@ fn save_image_rx(kind: &str, png: &[u8]) -> Option<String> {
             warn!("saving {kind} image {}: {e}", path.display());
             None
         }
+    }
+}
+
+/// A file name for a received picture that nothing else has taken.
+///
+/// The same picture arrives on two receivers at once — a public SDR and the
+/// station's own radio on the same station — and both complete inside the same
+/// millisecond, so the plain name is written twice and the first is lost (the
+/// same fault WEFAX had, fixed the same way: the first keeps the plain name and
+/// the later ones take `-2`, `-3`).
+fn free_image_name(dir: &std::path::Path, kind: &str, ts: u128) -> String {
+    let mut name = format!("{kind}-{ts}.png");
+    for n in 2..=99u32 {
+        if !dir.join(&name).exists() {
+            break;
+        }
+        name = format!("{kind}-{ts}-{n}.png");
+    }
+    name
+}
+
+#[cfg(test)]
+mod image_name_tests {
+    use super::free_image_name;
+
+    /// **Two receivers finishing the same picture do not overwrite each other.**
+    ///
+    /// The same transmission heard on a public SDR and on the station's own
+    /// radio completes inside the same millisecond, so the plain name was
+    /// written twice and the first picture lost (bench, 2026-11-04). The first
+    /// keeps the plain name, the later ones take `-2`, `-3`, as WEFAX's charts
+    /// already did.
+    #[test]
+    fn a_picture_two_receivers_finish_at_once_keeps_both() {
+        let dir = std::env::temp_dir().join(format!("sdroxide-image-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let ts = 1_790_000_000_000u128;
+        assert_eq!(
+            free_image_name(&dir, "sstv", ts),
+            format!("sstv-{ts}.png"),
+            "the first keeps the plain name"
+        );
+        std::fs::write(dir.join(format!("sstv-{ts}.png")), b"x").expect("first");
+        assert_eq!(free_image_name(&dir, "sstv", ts), format!("sstv-{ts}-2.png"));
+        std::fs::write(dir.join(format!("sstv-{ts}-2.png")), b"x").expect("second");
+        assert_eq!(free_image_name(&dir, "sstv", ts), format!("sstv-{ts}-3.png"));
+        // Another kind is unaffected: the name carries it.
+        assert_eq!(
+            free_image_name(&dir, "wefax", ts),
+            format!("wefax-{ts}.png"),
+            "a different store does not share the count"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 
@@ -21679,7 +22432,11 @@ fn save_wefax_rx(png: &[u8], dial_hz: f64) -> Option<String> {
         // recording — better an unlabelled chart than a mislabelled one.
         dial_hz: (dial_hz > 0.0).then_some(dial_hz),
     };
-    let name = meta.file_name();
+    // **A name another receiver has already used is not a name.** Two radios on
+    // one frequency finish the same transmission in the same second; the first
+    // keeps the plain name and the rest take -2, -3, … rather than overwriting
+    // each other (bench, 2026-11-03).
+    let name = free_chart_name(&dir, &meta);
     let path = dir.join(&name);
     match std::fs::write(&path, png) {
         Ok(()) => Some(name),
@@ -21688,6 +22445,23 @@ fn save_wefax_rx(png: &[u8], dial_hz: f64) -> Option<String> {
             None
         }
     }
+}
+
+/// A chart name no file in `dir` is using yet.
+///
+/// The first chart of a transmission keeps the plain name; a second one — another
+/// receiver on the same frequency, or another instance of the program — takes
+/// `-2`, `-3`, … rather than overwriting it (bench, 2026-11-03: a local RSP1 and
+/// a remote KiwiSDR both on DWD 3855, one chart lost to the other).
+fn free_chart_name(dir: &std::path::Path, meta: &sdroxide_types::WefaxChartMeta) -> String {
+    let mut name = meta.file_name();
+    for n in 2..=99u32 {
+        if !dir.join(&name).exists() {
+            break;
+        }
+        name = meta.file_name_numbered(n);
+    }
+    name
 }
 
 /// Encode a single-channel raster as a grayscale PNG.
@@ -24031,6 +24805,32 @@ mod mic_input_tests {
 }
 
 #[cfg(test)]
+mod chart_name_tests {
+    use super::free_chart_name;
+
+    /// **A name another receiver has used is not free.** Two radios on one
+    /// frequency finish the same transmission in the same second; the first
+    /// keeps the plain name and the second takes -2 instead of overwriting it
+    /// (bench, 2026-11-03).
+    #[test]
+    fn a_chart_that_would_overwrite_another_gets_its_own_name() {
+        let dir = std::env::temp_dir().join(format!("sdroxide-chartnames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = sdroxide_types::WefaxChartMeta {
+            unix: sdroxide_types::ymd_hms_to_unix(2026, 11, 3, 11, 30, 0),
+            dial_hz: Some(3_853_100.0),
+        };
+        assert_eq!(free_chart_name(&dir, &meta), "wefax-20261103-113000Z-3853.1kHz-DWD.png");
+        std::fs::write(dir.join(meta.file_name()), b"x").unwrap();
+        assert_eq!(free_chart_name(&dir, &meta), "wefax-20261103-113000Z-3853.1kHz-DWD-2.png");
+        std::fs::write(dir.join(meta.file_name_numbered(2)), b"x").unwrap();
+        assert_eq!(free_chart_name(&dir, &meta), "wefax-20261103-113000Z-3853.1kHz-DWD-3.png");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod frame_watch_tests {
     use super::*;
 
@@ -24163,6 +24963,65 @@ mod decode_feed_tests {
             dt: Some(0.2),
             text: "CQ DL1ABC JO31",
         }
+    }
+
+    /// The VDL2 feed sends what is new and no more: the first status after the
+    /// feed opens only takes the mark, a log that has rolled over hands over the
+    /// messages still there, and a decoder that restarts does not replay the log
+    /// backwards.
+    #[test]
+    fn the_vdl2_feed_takes_only_the_newest_messages() {
+        // Opening the feed: nothing is sent, the mark is taken.
+        assert_eq!(vdl2_take(10, 5, None), (0, 5));
+        // Three frames since the mark, all still in the log.
+        assert_eq!(vdl2_take(10, 8, Some(5)), (3, 8));
+        // Nothing new.
+        assert_eq!(vdl2_take(10, 8, Some(8)), (0, 8));
+        // The log rolled over: fewer messages than arrived, and the newest are
+        // the ones still there — never the whole log again.
+        assert_eq!(vdl2_take(2, 40, Some(5)), (2, 40));
+        // A restarted decoder counts from zero; the feed follows it down rather
+        // than asking for a negative run of messages.
+        assert_eq!(vdl2_take(10, 1, Some(5)), (0, 1));
+    }
+
+    fn keys(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The ACARS, DSC and HFDL feeds send what is new and no more, and a log that
+    /// is full — one entry leaves for each that arrives, so its length never
+    /// changes — must not silence them.
+    #[test]
+    fn a_full_rolling_log_still_feeds_its_new_entries() {
+        let mut mark = None;
+        // Opening the feed: nothing is sent, the mark is taken.
+        assert_eq!(fresh_after_mark(&keys(&["a", "b", "c"]), &mut mark), 0);
+        // Nothing new.
+        assert_eq!(fresh_after_mark(&keys(&["a", "b", "c"]), &mut mark), 0);
+        // Full log, one in and one out: the length is the same, one is new.
+        assert_eq!(fresh_after_mark(&keys(&["b", "c", "d"]), &mut mark), 1);
+        // Two at once.
+        assert_eq!(fresh_after_mark(&keys(&["d", "e", "f"]), &mut mark), 2);
+        // Rolled clean past the mark: everything there arrived since.
+        assert_eq!(fresh_after_mark(&keys(&["x", "y", "z"]), &mut mark), 3);
+        assert_eq!(fresh_after_mark(&keys(&["x", "y", "z"]), &mut mark), 0);
+    }
+
+    /// An empty log still takes the mark, so the first message after it is new
+    /// and not mistaken for what was there when the feed opened; a cleared log
+    /// starts over.
+    #[test]
+    fn an_empty_log_takes_the_mark_and_a_cleared_one_starts_over() {
+        let mut mark = None;
+        assert_eq!(fresh_after_mark(&[], &mut mark), 0);
+        assert_eq!(fresh_after_mark(&keys(&["a"]), &mut mark), 1);
+        assert_eq!(fresh_after_mark(&[], &mut mark), 0);
+        assert_eq!(
+            fresh_after_mark(&keys(&["a"]), &mut mark),
+            1,
+            "same text again after a clear is new"
+        );
     }
 
     /// The shape a consumer parses, pinned exactly — a field renamed or a

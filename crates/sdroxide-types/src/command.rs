@@ -1418,6 +1418,31 @@ pub enum Command {
     ///
     /// Appended for the usual reason — postcard numbers variants by position.
     WantAudioLevel,
+
+    /// Delete every memory channel at once (issue #755). Folders stay.
+    ///
+    /// One command rather than a [`Command::DeleteMemory`] per channel, which
+    /// would rewrite the file and republish the list once for each.
+    ///
+    /// Appended for the usual reason — postcard numbers variants by position.
+    ClearMemories,
+
+    /// Set a receiver's CW peak filter — see [`crate::RxState::cw_peak`].
+    /// Remembered for the mode in force, like the notch.
+    ///
+    /// Appended for the usual reason — postcard numbers variants by position.
+    SetCwPeak {
+        rx: RxId,
+        peak: crate::CwPeak,
+    },
+
+    /// Whether the radiosonde (RS41) decoder runs, and which channel it
+    /// centres on. Kept in `sonde.json`, echoed back in
+    /// [`crate::RadioState::sonde`].
+    ///
+    /// Appended for the usual reason — postcard numbers variants by position.
+    SetSondeConfig(crate::SondeSettings),
+
     /// This radio's I/Q ring buffer settings (see [`crate::timeshift`]): the
     /// engine saves them to the radio's `timeshift.json` and restarts its
     /// recorder on them. Appended last — postcard numbers variants by position.

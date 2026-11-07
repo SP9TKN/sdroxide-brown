@@ -31,6 +31,31 @@ and release asset names stay shared with upstream. Origin: `madmedicnl/sdroxide-
 - CTR on = the frequency is always in the middle With the CTR chip lit the red line is at the centre of the waterfall on every frame — wheel, pinch, keyboard zoom, pan, fit, mode or decoder change, every radio, the whole bandwidth, zoom in or out, fast or slow. No drift, no jitter, no off/on to re-centre. Modes keep their preset bandwidth; CTR only moves the line. Touching waterfall or zoom code: keep the ctr_zoom_sim tests in widgets/spectrum_view.rs green and add the gesture.
 - Never perform a zoom correction on all radios at the same time. Each radio is different. A correction should not affect the other radios (example: PLUTO = 1 radio = 1 Interface radio).
 
+## 11 m / CB and the FT modes: ask madmedicnl first
+
+11 m is the core audience of this program, and the people there have no CAT,
+no meters and no second chance: the sound card *is* the interface. Work that
+touches the CB path directly is therefore **put to madmedicnl before a branch
+or a PR exists**, not after it is written. In particular:
+
+- the per-band transmit settings — the transmit band list, confirming it, what
+  is and is not allowed on 11 m, the CB permission and its relation to the band
+  tick;
+- the USB sound card as a radio interface — how it is opened, buffered, paced
+  and named, and anything that changes which device or which rate is used;
+- the FT modes (FT8, FT4, FT2, JS8) and anything in the record or transmit
+  audio chain under them.
+
+No "improvement" and no tidy-up under those three without that conversation. A
+fault may always be reported at once; the question is whether we fix it the way
+proposed, not whether it exists.
+
+Ease of use counts as part of the fix. A setting that costs more clicks, more
+text or more choices than it is worth is a bad trade even when it is correct —
+and the operator at the bench is the one who pays for it. Nobody is pushed to
+the back of the queue for being the reason the program exists.
+
+
 ## F4NRM's areas (PR required, never straight to main)
 
 F4NRM owns: decoders SSTV, DAB, NAVTEX, APRS, WFM, DSC, Olivia, RTTY, WEFAX,
@@ -48,6 +73,14 @@ or stackable and add it to the Detachable page in Settings.
 
 - **Say it short.** Release notes: one line per change, max 60 lines. Replies
   are prose, not documents. No headings, no bulleted essays.
+- **Not submissive, short, friendly.** Say the thing once and move on. No
+  apologising for existing, no asking permission for work already agreed, no
+  self-deprecation, no flattery. Friendly is warm and plain, not deferential.
+- **No performance about honesty.** Correct a wrong statement plainly
+  ("Correcting the first half of what I wrote above: …") and move on. Never
+  frame the correction as a virtue — no "I would rather correct it than leave it
+  standing", no "to be transparent", no announcing that one is being candid.
+  The correction is the whole of it.
 - **Ask a reporter one thing, not three.**
 - **F4NRM's replies are AI-drafted** — read as suggestions, not commands.
   Answer short (3-4 sentences, one question max).
@@ -58,6 +91,15 @@ or stackable and add it to the Detachable page in Settings.
   faults are the fault.
 - **A fix carries a test verified to fail on unfixed code.** Remove, watch fail,
   restore.
+- **Read your own diff before pushing.** A script that inserts code can leave a
+  duplicate attribute, a doc comment on the wrong item, or a stray blank line,
+  and a green test run will not say so: the tests passed, the text around them
+  was not looked at. Two of those reached a PR on 2026-11-04 and a reviewer
+  found both.
+- **Change a name or a format, then find its readers.** The writer is the easy
+  half. `sstv-<ms>-2.png` broke `received_at` in another crate because that
+  parses the timestamp back out of the name (review, 2026-11-04). Grep for
+  every place that reads the thing, not only the one that writes it.
 - **For anything drawn, render and look.** Numbers prove where ink is; only
   looking proves it's there.
 - **Never claim fixed/shipped when it isn't.** "Needs feedback" is a request.
@@ -75,6 +117,45 @@ or stackable and add it to the Detachable page in Settings.
   re-centre. Modes keep their preset bandwidth; CTR only moves the line. Touching
   waterfall or zoom code: keep the `ctr_zoom_sim` tests in
   `widgets/spectrum_view.rs` green and add the gesture you changed.
+  - Web sessions: every fix and every new feature must also work in web sessions (browser client
+connected to the web server), not only in the desktop app. Whatever needs to be stored is stored on the
+server and reaches the client through the protocol (see "Persistence"). Everything is added to the web
+server too, unless F4NRM says otherwise for that item. Check with
+cargo check --release --target wasm32-unknown-unknown -p sdroxide-ui when wasm-reachable code changes.
+
+## Every piece of interface text is translated
+
+The interface speaks eleven languages: English (`en`), French (`fr`), Spanish
+(`es`), German (`de`), Dutch (`nl`), Italian (`it`), Brazilian Portuguese
+(`pt-BR`), Russian (`ru`), Turkish (`tr`), Japanese (`ja`) and Simplified
+Chinese (`zh-CN`). **Any change that adds or edits text a person reads on
+screen must add or update the message in all eleven languages in the same
+change.** That covers labels, buttons, hover text, window titles, notes, status
+lines, error messages shown to the operator and the names of values (`label()`
+of an enum drawn on screen). "The next batch will carry the translations" is not
+an option: a PR with English only is not finished, and it is not mergeable.
+
+- Never write display text as a string literal in `crates/sdroxide-ui`. Use
+  `tr!("some-id")`, or `tr!("some-id", n = 3)` for `{ $n }` placeables, or
+  `tr!("some-id", "hint")` for an attribute.
+- Add each message to every language with `tools/i18n_add.py` (JSON on stdin,
+  one key per language, ids `area-words-of-the-text`). Keep `{ $name }`
+  placeables as they are. Do not translate ids, file names, protocol names, mode
+  names (FT8, SSTV…) or units.
+- **The tool skips an id that already exists** — it reports `exists:` and moves
+  on. Changing the wording of a message that is already there is therefore a
+  line edit in every `sdroxide-ui/i18n/*/sdroxide.ftl` by hand, not a second run
+  of the tool.
+- A value an enum shows on screen gets an arm in
+  `crates/sdroxide-ui/src/i18n/labels.rs`, not a `label()` call from the UI.
+  `const`/`static` items cannot call `tr!`: keep the English there and translate
+  when drawing.
+- Run `cargo test -p sdroxide-ui --lib i18n` before pushing.
+- Full rules and the Fluent syntax: `CLAUDE.md` and
+  `crates/sdroxide-ui/i18n/README.md`.
+
+**This list must match `CLAUDE.md`.** When a language is added or removed, both
+files are updated in the same change (see "Adding a language" in `CLAUDE.md`).
 
 ## Working autonomously
 
@@ -118,6 +199,14 @@ one entry per work item.
   task, not only when the script fails.
 - Re-measurable numbers (crate version, PROTO_VERSION, open issues/PRs) must be
   kept current in TODO.md's state line and AGENTS.md.
+- **A project made of several PRs updates `TODO.md` only once, at the end.**
+  Each PR of the project is described on its own line (in the PR and in the
+  hand-off), but none of them touches `TODO.md`. When **all the PRs of the
+  project are merged**, a new PR made only for that updates `TODO.md` (and
+  `PROJECT-BOARD.md`) for the whole project. This avoids `TODO.md` conflicts
+  from one PR to the next. A change made of a single PR still updates `TODO.md`
+  in its own PR, as above; the "before starting" and "finished" rules above
+  apply to it unchanged.
 
 ## The wire
 
@@ -192,9 +281,10 @@ are closed/unlicensed (research only). SDRuno look is parked.
 
 ## Where the work stands
 
-- `main` at crate 2.2.0, PROTO_VERSION 256 (0x4C). Latest release v2.2.0.3_brown.
-- Open issues: 13 (re-measured 2026-10-29). Open PRs: 4 (antenna #304, navtex
-  #317, adsb #312, ft8 #323) + upstream #651 (SAT Doppler, SP9TKN testing).
+- `main` at crate 2.2.0, PROTO_VERSION 262 (0x52). Latest release
+  v2.2.3.6.2_brown (pre-release).
+- Open issues: 8 (re-measured 2026-11-04). Open PRs: 1 — #434 public-SDR
+  favourites.
 - STANAG 4285 finished (Mark proved decode with video; coded payload not
   implemented — legal restriction). Olivia proven by user (RX+TX). Grey-line
   confirmed. S-meter still an issue.
@@ -206,13 +296,23 @@ are closed/unlicensed (research only). SDRuno look is parked.
 
 ## Current work
 
-- SAT Doppler for CAT rigs: branch `fork/sat-doppler-cat`, step 1+2a+2b+2c
-  implemented. MSI build available. Wacht op SP9TKN's testresultaten.
-- NAVTEX restore: PR #317 open, mergeable, wacht op F4NRM's test.
-- ADS-B overlay: PR #312 open, wacht op F4NRM's review.
-- Airspy HF+: PR #309 open, wacht op Graeme's test.
-- Antenna: PR #304 open.
-- FT8 auto queue UI: PR #323 open (not live-tested).
+- WEFAX is ours now (the operator's call, 2026-11-03) and still goes up as a PR
+  for a second pair of eyes. Merged that day: unique chart names, KiwiSDR tuning
+  range, the auto-slant fit, the carrier-gone ending, the schedule links, and
+  #435 — #432 merged a carrier rule the bench disproved within hours (1687/1687
+  windows read "in band" over a real gap), so the corrected trigger followed.
+  It has not fired on air yet: propagation went before the night half could run.
+- Dynamic DNS merged (#425, 2026-11-03): the worker lives in the engine, the
+  answer travels as `RadioEvent::DyndnsAnswer` / `ServerMsg::DyndnsAnswer`
+  (PROTO_VERSION 260 → 262), the address is hidden and the token-in-clear note
+  is in eleven languages.
+- Public-SDR favourites (#434): a star per receiver and a MINE chip, kept by
+  address in the settings.
+- #427 SSTV starts on voice: ours after F4NRM made no move; the fix is to keep
+  hunting for a VIS while drawing, so a false start cannot cost the real picture.
+- #421 NB with Kiwi: the reporter came back — the blanker works on strong noise
+  and not on weak, and its threshold is in samples, so it means something
+  different at 20 kHz than at 768 kHz. A counter build was promised.
 
 
 ## History

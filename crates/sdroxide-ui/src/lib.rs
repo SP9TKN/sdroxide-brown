@@ -7,6 +7,7 @@
 //! its own, so the shared egui pass never sees them and the module runs on both
 //! targets.
 
+mod adsb_icons;
 mod adsb_map;
 mod airdata;
 mod ais_map;
@@ -28,6 +29,8 @@ mod fuzzy;
 mod hell;
 mod help;
 mod hfdl_map;
+mod sonde_map;
+mod sonde_online;
 mod i18n;
 mod input;
 /// Which layout the window wears — desktop strip, tablet menus, or the compact
@@ -574,8 +577,13 @@ mod v3dv_tests {
 /// `FLAVOR`, not upstream's hard-coded name: **the version in the title is
 /// exactly what tells two sdroxide installs apart**, and a title that said
 /// "sdroxide" while carrying upstream's spelling would defeat the whole point.
+///
+/// `VERSION`, not `CARGO_PKG_VERSION`: the crate version is `2.2.0` for every
+/// build of this line, so a title carrying it names no build at all — and would
+/// disagree with Settings → General, which shows the release the operator
+/// actually installed (#354).
 pub fn window_title(detail: &str) -> String {
-    let base = format!("{} {}", sdroxide_version::FLAVOR, env!("CARGO_PKG_VERSION"));
+    let base = format!("{} {}", sdroxide_version::FLAVOR, sdroxide_version::VERSION);
     if detail.is_empty() { base } else { format!("{base} — {detail}") }
 }
 

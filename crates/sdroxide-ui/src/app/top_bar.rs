@@ -980,6 +980,7 @@ impl SdroxideApp {
             MenuChip::Div => self.radio_cfg.as_ref().is_some_and(|c| match c.backend {
                 sdroxide_types::Backend::Lime => c.lime.aux.mode == DiversityMode::Combine,
                 sdroxide_types::Backend::SdrPlay => c.sdrplay.duo.mode == DiversityMode::Combine,
+                sdroxide_types::Backend::Hpsdr => c.hpsdr.div_mode == DiversityMode::Combine,
                 _ => false,
             }),
             MenuChip::Sub => true,
@@ -1176,7 +1177,7 @@ impl SdroxideApp {
         if tx_capable {
             // Dark where TX is off for this band or the list is not confirmed;
             // the engine refuses the key-down either way.
-            let keyable = self.tx_keyable_here();
+            let keyable = self.tx_keyable_here() || self.state.tx.ptt;
             let resp = ui
                 .add_enabled_ui(keyable, |ui| {
                     crate::chrome::chip_hold_sized(
@@ -1189,8 +1190,8 @@ impl SdroxideApp {
                     )
                 })
                 .inner
-                .on_hover_text(ptt_hold_hint())
-                .on_disabled_hover_text(tr!("tx-bands-ptt-off"));
+                .on_hover_text(ptt_hold_hint());
+            self.tx_off_overlay(ui, &resp);
             self.apply_held_ptt(&resp, cmds);
         }
 
@@ -1503,7 +1504,7 @@ impl SdroxideApp {
             // set up with.
             self.tx_controls(ui, cmds, true);
             let keyable = self.tx_keyable_here() || self.state.tx.tune;
-            if ui
+            let resp = ui
                 .add_enabled_ui(keyable, |ui| {
                     crate::chrome::chip_accent(
                         ui,
@@ -1513,12 +1514,11 @@ impl SdroxideApp {
                         crate::theme::INK_ON_CYAN(),
                     )
                 })
-                .inner
-                .on_disabled_hover_text(tr!("tx-bands-ptt-off"))
-                .clicked()
-            {
+                .inner;
+            if resp.clicked() {
                 cmds.push(Command::SetTune(!self.state.tx.tune));
             }
+            self.tx_off_overlay(ui, &resp);
         });
     }
 
@@ -3001,6 +3001,7 @@ impl SdroxideApp {
                 .clicked()
             {
                 self.band_dock_visible = !self.band_dock_visible;
+                self.remember_band_dock();
             }
             return;
         }
@@ -3067,6 +3068,7 @@ impl SdroxideApp {
         if dock {
             self.band_docked = true;
             self.band_dock_visible = true;
+            self.remember_band_dock();
             egui::Popup::close_id(ui.ctx(), popup_id);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -3074,6 +3076,7 @@ impl SdroxideApp {
             // The window *is* the selector now: leave the dock behind, so there
             // is one selector on screen rather than two.
             self.band_docked = false;
+            self.remember_band_dock();
             self.set_module_detached(sdroxide_types::DetachableModule::BandMenu, true);
             egui::Popup::close_id(ui.ctx(), popup_id);
         }
@@ -3130,6 +3133,7 @@ impl SdroxideApp {
                             .clicked()
                         {
                             self.band_docked = false;
+                            self.remember_band_dock();
                         }
                         // The window is the wider surface: the docked column
                         // cannot show the modes in five columns without
@@ -3140,6 +3144,7 @@ impl SdroxideApp {
                             .clicked()
                         {
                             self.band_docked = false;
+                            self.remember_band_dock();
                             self.set_module_detached(
                                 sdroxide_types::DetachableModule::BandMenu,
                                 true,
@@ -3157,6 +3162,7 @@ impl SdroxideApp {
             });
         if !visible {
             self.band_dock_visible = false;
+            self.remember_band_dock();
         }
     }
 
@@ -3697,6 +3703,9 @@ impl SdroxideApp {
             // chips above cannot open from inside a menu.
             self.filter_controls(ui, cmds);
             self.nr_controls(ui, cmds);
+            if chips.contains(&RxChip::Apf) && !self.meter_is_audio() {
+                self.apf_controls(ui, cmds);
+            }
             self.rec_controls(ui, cmds);
         }
     }
@@ -3750,6 +3759,9 @@ impl SdroxideApp {
         }
         if defaults.loudness != Some(rx.loudness) {
             changed.push(tr!("topbar-changed-loudness"));
+        }
+        if defaults.cw_peak != Some(rx.cw_peak) {
+            changed.push(tr!("topbar-changed-cw-peak"));
         }
         if changed.is_empty() {
             return;
@@ -3885,6 +3897,29 @@ impl SdroxideApp {
                 .clicked()
                 {
                     cmds.push(Command::SetMute { rx: RxId::Main, muted: !muted });
+                }
+            }
+            RxChip::Apf => {
+                // The CW peak filter: lit while it is on; the click opens its
+                // switch, width and lift. Greyed, saying why, where what is
+                // heard is the rig's own audio — the filter runs on the audio
+                // demodulated here and would silently do nothing there.
+                let peak = self.state.rx[0].cw_peak;
+                if self.meter_is_audio() {
+                    crate::chrome::chip_enabled(ui, false, peak.on, "APF")
+                        .on_disabled_hover_text(tr!("topbar-apf-rig-audio-hover"));
+                } else {
+                    let hover = if peak.on {
+                        tr!(
+                            "topbar-apf-on-hover",
+                            width = format!("{:.0}", peak.width_hz),
+                            gain = format!("{:.0}", peak.gain_db)
+                        )
+                    } else {
+                        tr!("topbar-apf-off-hover")
+                    };
+                    let resp = crate::chrome::chip(ui, peak.on, "APF").on_hover_text(hover);
+                    self.apf_popup(ui, cmds, &resp);
                 }
             }
             RxChip::Eq => {
@@ -4068,9 +4103,24 @@ impl SdroxideApp {
     /// The BW chip: the receive filter's width, and the popup that sets it.
     fn bw_button(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
         let rx0 = self.state.rx[0];
-        let btn =
-            crate::chrome::chip(ui, false, bw_chip_label(rx0.mode, rx0.filter_lo, rx0.filter_hi))
-                .on_hover_text(bw_chip_hint(rx0.mode, rx0.filter_lo, rx0.filter_hi));
+        let active = active_preset_label(
+            rx0.mode,
+            &sdroxide_types::filter_presets_with(rx0.mode, &self.filter_presets),
+            self.cw_pitch_hz(),
+            rx0.filter_lo,
+            rx0.filter_hi,
+        );
+        let btn = crate::chrome::chip(
+            ui,
+            false,
+            bw_chip_label(rx0.mode, rx0.filter_lo, rx0.filter_hi, active.as_deref()),
+        );
+        let big_hint = self.bw_big_hint(ui, &btn);
+        let btn = if big_hint {
+            btn
+        } else {
+            btn.on_hover_text(bw_chip_hint(rx0.mode, rx0.filter_lo, rx0.filter_hi))
+        };
 
         let popup_id = egui::Popup::default_response_id(&btn);
         let now = ui.input(|i| i.time);
@@ -4092,6 +4142,45 @@ impl SdroxideApp {
                 self.bw_popup_since = Some(now);
             }
         }
+    }
+
+    /// The large hint under the BW chip: that the filter can be adjusted and
+    /// memorised from the popup. Shown while the pointer rests on the chip, for
+    /// [`BW_HINT_SECS`] at most, and put away by a click on the chip; the next
+    /// hover starts it afresh. Returns whether it is up, so the plain tooltip
+    /// can take over when it is not.
+    fn bw_big_hint(&mut self, ui: &egui::Ui, btn: &egui::Response) -> bool {
+        let now = ui.input(|i| i.time);
+        if !btn.hovered() {
+            self.bw_hint_since = None;
+            self.bw_hint_dismissed = false;
+            return false;
+        }
+        if btn.clicked() {
+            self.bw_hint_dismissed = true;
+        }
+        if self.bw_hint_dismissed {
+            self.bw_hint_since = None;
+            return false;
+        }
+        let since = *self.bw_hint_since.get_or_insert(now);
+        if now - since >= BW_HINT_SECS {
+            return false;
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        let pos = btn.rect.left_bottom() + egui::vec2(0.0, 6.0);
+        egui::Area::new(egui::Id::new("bw_big_hint"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(pos)
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(340.0);
+                    ui.label(egui::RichText::new(tr!("topbar-bw-hint-title")).size(17.0).strong());
+                    ui.label(egui::RichText::new(tr!("topbar-bw-hint-body")).size(15.0));
+                });
+            });
+        true
     }
 
     /// Send a passband to the main receiver, clamped to what the mode allows.
@@ -4134,28 +4223,54 @@ impl SdroxideApp {
         // 5.4 kHz of spectrum.
         let per_sideband = mode == Mode::Isb;
 
-        let presets = mode.filter_presets();
-        if !presets.is_empty() {
+        // An editor left open on another mode's chip has nothing to edit here.
+        if self.preset_edit.as_ref().is_some_and(|e| e.mode != mode) {
+            self.preset_edit = None;
+        }
+        let presets = sdroxide_types::filter_presets_with(mode, &self.filter_presets);
+        if !mode.filter_presets().is_empty() {
+            let memory = sdroxide_types::filter_memory_slot(mode);
+            let memory_empty = presets.len() <= memory;
             crate::chrome::menu_caption(ui, &tr!("topbar-presets"));
             ui.horizontal_wrapped(|ui| {
-                for &(label, plo, phi) in presets {
+                for (slot, (label, plo, phi)) in presets.into_iter().enumerate() {
                     let (plo, phi) = preset_edges(mode, plo, phi, self.cw_pitch_hz());
                     let on = (rx0.filter_lo - plo).abs() < 1.0 && (rx0.filter_hi - phi).abs() < 1.0;
                     let hint = if per_sideband {
                         tr!(
                             "topbar-binaural-preset",
-                            preset = label.to_string(),
+                            preset = label.clone(),
                             lo = format!("{plo:.0}"),
                             hi = format!("{phi:.0}")
                         )
                     } else {
                         tr!("topbar-preset-edges", lo = format!("{plo:.0}"), hi = format!("{phi:.0}"))
                     };
-                    if crate::chrome::chip(ui, on, label).on_hover_text(hint).clicked() {
+                    let hint = format!("{hint}\n{}", tr!("topbar-preset-right-click"));
+                    let resp = crate::chrome::chip(ui, on, label.as_str()).on_hover_text(hint);
+                    if resp.clicked() {
                         self.set_rx_filter(plo, phi, cmds);
+                    }
+                    if resp.secondary_clicked() {
+                        self.preset_edit = Some(PresetEdit { mode, slot, label, lo: plo, hi: phi });
+                    }
+                }
+                if memory_empty {
+                    // The empty memory: a click stores the passband in force,
+                    // a right-click opens the editor to type one.
+                    let resp = crate::chrome::chip(ui, false, "M+")
+                        .on_hover_text(tr!("topbar-preset-memory-hint"));
+                    let (lo, hi) = (rx0.filter_lo, rx0.filter_hi);
+                    if resp.clicked() {
+                        self.store_filter_memory(mode, lo, hi);
+                    }
+                    if resp.secondary_clicked() {
+                        let label = width_text(filter_width_hz(mode, lo, hi));
+                        self.preset_edit = Some(PresetEdit { mode, slot: memory, label, lo, hi });
                     }
                 }
             });
+            self.preset_editor(ui, cmds);
         }
 
         crate::chrome::menu_caption(
@@ -4207,6 +4322,96 @@ impl SdroxideApp {
                 self.set_rx_filter(lo, hi, cmds);
             }
         });
+    }
+
+    /// Put a passband into `mode`'s memory chip, labelled with its width, and
+    /// keep it in `filter_presets.json`. The receiver is already on it.
+    fn store_filter_memory(&mut self, mode: Mode, lo: f32, hi: f32) {
+        let slot = sdroxide_types::filter_memory_slot(mode);
+        let (plo, phi) = preset_shape(mode, lo, hi);
+        let label = width_text(filter_width_hz(mode, lo, hi));
+        let preset = sdroxide_types::CustomFilterPreset { mode, slot, label, lo: plo, hi: phi };
+        match self.filter_presets.iter_mut().find(|c| c.mode == mode && c.slot == slot) {
+            Some(c) => *c = preset,
+            None => self.filter_presets.push(preset),
+        }
+        crate::app::persist::persist_filter_presets(&self.filter_presets);
+    }
+
+    /// The editor a right-click on a preset chip opens, under the chips: the
+    /// chip's label and its two edges. Saving keeps it in
+    /// `filter_presets.json` in place of the built-in and selects it; Reset
+    /// puts the built-in back.
+    ///
+    /// Drawn inside the BW popup rather than as a menu of its own, so typing
+    /// into it is not a click outside the popup that would close both.
+    fn preset_editor(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
+        let Some(edit) = self.preset_edit.as_mut() else { return };
+        let mode = edit.mode;
+        let max = mode.max_filter_hz();
+        let custom = self.filter_presets.iter().any(|c| c.mode == mode && c.slot == edit.slot);
+        let (mut save, mut reset, mut cancel, mut take) = (false, false, false, false);
+
+        crate::chrome::menu_caption(ui, &tr!("topbar-preset-edit"));
+        ui.horizontal(|ui| {
+            ui.label(tr!("topbar-preset-label"));
+            ui.add_sized([90.0, 22.0], egui::TextEdit::singleline(&mut edit.label).char_limit(8))
+                .on_hover_text(tr!("topbar-preset-label-hint"));
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr!("topbar-preset-lo"));
+            ui.add_sized([70.0, 22.0], DragValue::new(&mut edit.lo).speed(10).range(-max..=max))
+                .on_hover_text(tr!("topbar-low-edge-hz-carrier"));
+            ui.label(tr!("topbar-preset-hi"));
+            ui.add_sized([70.0, 22.0], DragValue::new(&mut edit.hi).speed(10).range(-max..=max))
+                .on_hover_text(tr!("topbar-high-edge-hz-carrier"));
+        });
+        ui.horizontal_wrapped(|ui| {
+            take = ui
+                .button(tr!("topbar-preset-use-current"))
+                .on_hover_text(tr!("topbar-preset-use-current-hint"))
+                .clicked();
+            save = ui.button(tr!("topbar-preset-save")).clicked();
+            if custom {
+                reset = ui
+                    .button(tr!("topbar-preset-reset"))
+                    .on_hover_text(tr!("topbar-preset-reset-hint"))
+                    .clicked();
+            }
+            cancel = ui.button(tr!("topbar-preset-cancel")).clicked();
+        });
+
+        if take {
+            edit.lo = self.state.rx[0].filter_lo;
+            edit.hi = self.state.rx[0].filter_hi;
+        }
+        if save {
+            let (lo, hi) = preset_shape(mode, edit.lo, edit.hi);
+            let label = match edit.label.trim() {
+                "" => match mode.filter_presets().get(edit.slot) {
+                    Some(p) => p.0.to_string(),
+                    None => width_text(filter_width_hz(mode, edit.lo, edit.hi)),
+                },
+                l => l.to_string(),
+            };
+            let preset =
+                sdroxide_types::CustomFilterPreset { mode, slot: edit.slot, label, lo, hi };
+            match self.filter_presets.iter_mut().find(|c| c.mode == mode && c.slot == edit.slot) {
+                Some(c) => *c = preset,
+                None => self.filter_presets.push(preset),
+            }
+            self.preset_edit = None;
+            crate::app::persist::persist_filter_presets(&self.filter_presets);
+            let (lo, hi) = preset_edges(mode, lo, hi, self.cw_pitch_hz());
+            self.set_rx_filter(lo, hi, cmds);
+        } else if reset {
+            let slot = edit.slot;
+            self.filter_presets.retain(|c| !(c.mode == mode && c.slot == slot));
+            self.preset_edit = None;
+            crate::app::persist::persist_filter_presets(&self.filter_presets);
+        } else if cancel {
+            self.preset_edit = None;
+        }
     }
 
     fn nr_button(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
@@ -4382,6 +4587,67 @@ impl SdroxideApp {
             RichText::new(tr!("topbar-eq-remembered", mode = self.state.rx[0].mode.label()))
             .size(10.5)
             .color(crate::theme::gray(140)),
+        );
+    }
+
+    /// The CW peak (APF) popup behind its chip: on/off, width and lift, on
+    /// [`sdroxide_types::RxState::cw_peak`].
+    fn apf_popup(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Command>, btn: &egui::Response) {
+        let popup_id = egui::Popup::default_response_id(btn);
+        let now = ui.input(|i| i.time);
+        let alpha =
+            crate::chrome::popup_fade_alpha(ui.ctx(), popup_id, now, &mut self.apf_popup_since);
+        let resp = egui::Popup::from_toggle_button_response(btn)
+            .frame(crate::chrome::window_frame_alpha(alpha))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_opacity(alpha);
+                crate::chrome::window_body_bg(ui);
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                ui.set_max_width(250.0);
+                self.apf_controls(ui, cmds);
+            });
+        if let Some(r) = &resp {
+            crate::chrome::paint_popup_cut_border(ui.ctx(), &r.response, alpha);
+            if r.response.contains_pointer() {
+                self.apf_popup_since = Some(now);
+            }
+        }
+    }
+
+    /// The rows inside the APF popup, and inlined in a menu column: the switch,
+    /// the width and the lift. Sent only when something changed, so the filter
+    /// is retuned only then.
+    fn apf_controls(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
+        crate::chrome::menu_caption(ui, &tr!("topbar-caption-cw-peak"));
+        let mut peak = self.state.rx[0].cw_peak;
+        let before = peak;
+        ui.horizontal(|ui| {
+            crate::chrome::checkbox(ui, &mut peak.on, &tr!("topbar-eq-on"));
+            ui.label(RichText::new(tr!("topbar-apf-width")).size(11.0));
+            ui.add(
+                egui::DragValue::new(&mut peak.width_hz)
+                    .speed(1.0)
+                    .range(sdroxide_types::CwPeak::WIDTH_HZ_RANGE)
+                    .suffix(" Hz"),
+            );
+            ui.label(RichText::new(tr!("topbar-apf-gain")).size(11.0));
+            ui.add(
+                egui::DragValue::new(&mut peak.gain_db)
+                    .speed(0.2)
+                    .range(sdroxide_types::CwPeak::GAIN_DB_RANGE)
+                    .suffix(" dB"),
+            );
+        });
+        if peak != before {
+            self.state.rx[0].cw_peak = peak; // optimistic echo
+            cmds.push(Command::SetCwPeak { rx: RxId::Main, peak });
+        }
+        ui.label(RichText::new(tr!("topbar-apf-hint")).size(10.5).color(crate::theme::gray(140)));
+        ui.label(
+            RichText::new(tr!("topbar-eq-remembered", mode = self.state.rx[0].mode.label()))
+                .size(10.5)
+                .color(crate::theme::gray(140)),
         );
     }
 
@@ -5088,6 +5354,11 @@ impl SdroxideApp {
             sdroxide_types::Backend::Fobos => {
                 Some((cfg.fobos.div_mode, cfg.fobos.div_rate, cfg.fobos.div_frozen))
             }
+            // An HPSDR Protocol 2 board's second ADC, when Diversity is on;
+            // `caps.diversity` keeps the box off screen otherwise.
+            sdroxide_types::Backend::Hpsdr => {
+                Some((cfg.hpsdr.div_mode, cfg.hpsdr.div_rate, cfg.hpsdr.div_frozen))
+            }
             // Every other interface with a second receiver keeps them apart.
             _ => None,
         }
@@ -5117,6 +5388,9 @@ impl SdroxideApp {
             }
             sdroxide_types::Backend::Fobos => {
                 (&mut cfg.fobos.div_mode, &mut cfg.fobos.div_rate, &mut cfg.fobos.div_frozen)
+            }
+            sdroxide_types::Backend::Hpsdr => {
+                (&mut cfg.hpsdr.div_mode, &mut cfg.hpsdr.div_rate, &mut cfg.hpsdr.div_frozen)
             }
             _ => return,
         };
@@ -5322,37 +5596,48 @@ impl SdroxideApp {
         let label = RichText::new(tr!("topbar-ptt")).size(15.0).strong();
         // Tinted only while idle: keyed, the chip fills red and the label
         // needs its white ink (`chip_enabled_tinted` is the precedent).
-        let label = if tx.ptt { label } else { label.color(crate::theme::ALERT()) };
-        if crate::chrome::chip_accent_sized(
-            ui,
-            tx.ptt,
-            label,
-            crate::theme::ALERT(),
-            Color32::WHITE,
-            tx_key_chip_size(ui),
-        )
-        .clicked()
-        {
+        // Greyed (no red ink) where TX is off: the disabled look must read.
+        let keyable = self.tx_keyable_here() || tx.ptt;
+        let label = if tx.ptt || !keyable { label } else { label.color(crate::theme::ALERT()) };
+        let resp = ui
+            .add_enabled_ui(keyable, |ui| {
+                crate::chrome::chip_accent_sized(
+                    ui,
+                    tx.ptt,
+                    label,
+                    crate::theme::ALERT(),
+                    Color32::WHITE,
+                    tx_key_chip_size(ui),
+                )
+            })
+            .inner;
+        if resp.clicked() {
             cmds.push(Command::SetPtt(!tx.ptt));
         }
+        self.tx_off_overlay(ui, &resp);
     }
 
     /// The TUNE latching chip: keys a carrier at the tune level drawn beside
     /// it.
     pub(in crate::app) fn tx_tune_chip(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
         let tx = self.state.tx;
-        if crate::chrome::chip_accent_sized(
-            ui,
-            tx.tune,
-            RichText::new(tr!("topbar-tune")).size(15.0),
-            crate::theme::YELLOW(),
-            crate::theme::INK_ON_CYAN(),
-            tx_key_chip_size(ui),
-        )
-        .clicked()
-        {
+        let keyable = self.tx_keyable_here() || tx.tune;
+        let resp = ui
+            .add_enabled_ui(keyable, |ui| {
+                crate::chrome::chip_accent_sized(
+                    ui,
+                    tx.tune,
+                    RichText::new(tr!("topbar-tune")).size(15.0),
+                    crate::theme::YELLOW(),
+                    crate::theme::INK_ON_CYAN(),
+                    tx_key_chip_size(ui),
+                )
+            })
+            .inner;
+        if resp.clicked() {
             cmds.push(Command::SetTune(!tx.tune));
         }
+        self.tx_off_overlay(ui, &resp);
     }
 
     /// The voice keyer's chip, where the keyer can transmit — every voice mode
@@ -7407,6 +7692,8 @@ pub(in crate::app) enum RxChip {
     Mute,
     /// The listener's receive-tone equalizer (bass/mid/treble).
     Eq,
+    /// The CW peak filter (APF): CW only.
+    Apf,
     Rec,
     /// WFM's stereo pilot.
     Stereo,
@@ -7443,7 +7730,7 @@ impl RxChip {
     /// (issue #388), so the answer lives here where the invariant can be
     /// tested rather than in three `if narrow` branches.
     fn inlined_in_a_menu(self) -> bool {
-        matches!(self, Self::Bw | Self::Rec | Self::Eq)
+        matches!(self, Self::Bw | Self::Rec | Self::Eq | Self::Apf)
     }
 
     /// The widest label the chip ever wears, which is what the box reserves
@@ -7462,6 +7749,7 @@ impl RxChip {
             Self::Bin => "BIN",
             Self::Mute => "MUTE",
             Self::Eq => "EQ",
+            Self::Apf => "APF",
             Self::Rec => "REC",
             Self::Stereo => "ST",
             Self::Rds => "RDS",
@@ -7554,6 +7842,26 @@ fn width_to_edges(mode: Mode, lo: f32, hi: f32, width: f32) -> (f32, f32) {
     if lo.abs() <= hi.abs() { (lo, lo + width) } else { (hi - width, hi) }
 }
 
+/// A custom preset's edges made into a passband the mode can use: low below
+/// high by at least the grips' floor, and a channel about the carrier for the
+/// modes whose filter is one, the same rule the edge fields follow.
+fn preset_shape(mode: Mode, lo: f32, hi: f32) -> (f32, f32) {
+    let max = mode.max_filter_hz();
+    let (lo, hi) = (lo.min(hi).clamp(-max, max), lo.max(hi).clamp(-max, max));
+    if mode.filter_symmetric() {
+        let half = lo.abs().max(hi.abs()).max(crate::input::MIN_FILTER_HZ / 2.0);
+        return (-half, half);
+    }
+    if hi - lo < crate::input::MIN_FILTER_HZ {
+        (lo, lo + crate::input::MIN_FILTER_HZ)
+    } else {
+        (lo, hi)
+    }
+}
+
+/// How long the large hint under the BW chip stays up, in seconds.
+const BW_HINT_SECS: f64 = 10.0;
+
 /// A preset's edges, once the operator's own station is accounted for.
 ///
 /// Taken as written everywhere but CW, where the table is drawn about the
@@ -7568,22 +7876,65 @@ pub(in crate::app) fn preset_edges(mode: Mode, lo: f32, hi: f32, cw_pitch_hz: f3
     (cw_pitch_hz - half, cw_pitch_hz + half)
 }
 
-/// The BW chip's label: `BW 2.7k`, `BW 500`, `BW 1.2M`.
+/// What the BW popup's preset editor is holding: which chip, and the label and
+/// edges typed so far.
+#[derive(Debug, Clone)]
+pub(in crate::app) struct PresetEdit {
+    mode: Mode,
+    slot: usize,
+    label: String,
+    lo: f32,
+    hi: f32,
+}
+
+/// A passband width as the BW chip writes it: `2.7k`, `500`, `1.2M`.
 ///
 /// Three scales because the modes span six decades — a 250 Hz CW filter and
 /// the 2 MHz an ADS-B receiver reads are both "the filter" — and a figure in
 /// bare hertz stops being readable somewhere above ten kilohertz.
-fn bw_chip_label(mode: Mode, lo: f32, hi: f32) -> String {
-    let w = filter_width_hz(mode, lo, hi);
+fn width_text(w: f32) -> String {
     if w >= 1_000_000.0 {
-        format!("BW {:.1}M", w / 1e6)
+        format!("{:.1}M", w / 1e6)
     } else if w >= 10_000.0 {
-        format!("BW {:.0}k", w / 1e3)
+        format!("{:.0}k", w / 1e3)
     } else if w >= 1_000.0 {
-        format!("BW {:.1}k", w / 1e3)
+        format!("{:.1}k", w / 1e3)
     } else {
-        format!("BW {w:.0}")
+        format!("{w:.0}")
     }
+}
+
+/// The BW chip's label: `BW 2.7k`, `BW 500`, `BW 1.2M`, or `BW <name>` when
+/// the passband is one of the mode's preset chips.
+///
+/// A preset's name is the operator's own word ("3.0k" on edges that are 2.7 kHz
+/// wide), so the width alone would contradict the chip they just pressed:
+/// the name of the preset in force wins, the measured width is for a passband
+/// that belongs to none.
+fn bw_chip_label(mode: Mode, lo: f32, hi: f32, preset: Option<&str>) -> String {
+    match preset {
+        // Four characters, the width the figures fill: the chip's place in the
+        // strip is reserved for `BW 888k`, and a name of eight would push its
+        // neighbours about. The popup shows the whole name.
+        Some(name) => format!("BW {}", name.chars().take(4).collect::<String>()),
+        None => format!("BW {}", width_text(filter_width_hz(mode, lo, hi))),
+    }
+}
+
+/// The name of the preset chip whose edges the receiver is on, if any — the
+/// first one when two share the same edges. Edges are compared the way the
+/// popup lights its chips (within 1 Hz), CW presets about the operator's pitch.
+fn active_preset_label(
+    mode: Mode,
+    presets: &[(String, f32, f32)],
+    cw_pitch_hz: f32,
+    lo: f32,
+    hi: f32,
+) -> Option<String> {
+    presets.iter().find_map(|(label, plo, phi)| {
+        let (plo, phi) = preset_edges(mode, *plo, *phi, cw_pitch_hz);
+        ((lo - plo).abs() < 1.0 && (hi - phi).abs() < 1.0).then(|| label.clone())
+    })
 }
 
 /// The compact NR chip's label.
@@ -7654,6 +8005,12 @@ pub(in crate::app) fn rx_chips(mode: Mode, listener: bool) -> Vec<RxChip> {
     // beside the other things done to the audio on its way to the ear.
     if mode.binaural_audio() {
         chips.insert(4, RxChip::Bin);
+    }
+    // The CW peak filter in CW alone, where there is a pitch to peak on. Ahead
+    // of MUTE too, beside the other things done to the audio.
+    if mode == Mode::Cw {
+        let at = chips.iter().position(|c| *c == RxChip::Mute).unwrap_or(chips.len());
+        chips.insert(at, RxChip::Apf);
     }
     match mode {
         // Only WFM has a stereo pilot to lock or an RDS subcarrier to decode.
@@ -9618,6 +9975,24 @@ fn rec_format_chip(format: RecordingFormat, audio: bool, active: RecordingFormat
 
 #[cfg(test)]
 mod tests {
+    /// **The CW passband follows the pitch.** A click in CW leaves the tone at
+    /// the pitch (see `widgets::spectrum_view`), so the filter has to be centred
+    /// there too or the signal the click just tuned lands at its edge — the
+    /// other half of issue #439's "off frequency".
+    #[test]
+    fn the_cw_passband_is_centred_on_the_pitch() {
+        let (lo, hi) = Mode::Cw.default_filter();
+        for pitch in [400.0, 700.0, 1500.0] {
+            let (flo, fhi) = preset_edges(Mode::Cw, lo, hi, pitch);
+            assert!(
+                ((flo + fhi) * 0.5 - pitch).abs() < 0.5,
+                "a {pitch} Hz pitch gave {flo}..{fhi}"
+            );
+            assert!((fhi - flo - (hi - lo)).abs() < 0.5, "the width must not change");
+        }
+        // Every other mode keeps the edges it was given.
+        assert_eq!(preset_edges(Mode::Usb, -2850.0, -150.0, 700.0), (-2850.0, -150.0));
+    }
 
     /// A mode on the experimental bench must be drawn exactly once: under its
     /// own caption, and not also in the Digital grid. Twice in one popup — once
@@ -9785,6 +10160,17 @@ mod tests {
             1,
             "a second plain SQL label appeared; the strip's is the control"
         );
+    }
+
+    #[test]
+    fn a_custom_preset_is_a_usable_passband() {
+        // Edges typed the wrong way round are swapped.
+        assert_eq!(preset_shape(Mode::Usb, 2800.0, 200.0), (200.0, 2800.0));
+        // Too narrow opens to the grips' floor.
+        let (lo, hi) = preset_shape(Mode::Usb, 1000.0, 1010.0);
+        assert_eq!((lo, hi), (1000.0, 1000.0 + crate::input::MIN_FILTER_HZ));
+        // AM is a channel about the carrier: the wider edge sets both.
+        assert_eq!(preset_shape(Mode::Am, -2000.0, 4500.0), (-4500.0, 4500.0));
     }
 
     /// The real-world bug this exists to catch: minutes and seconds computed
@@ -11296,6 +11682,30 @@ mod tests {
 
     /// The chip's label must never outgrow what [`RxChip::width_label`]
     /// reserves for it, or the box breathes as the filter is dragged.
+    /// The saved "3.0k" preset is 2.7 kHz wide; the chip must say what the
+    /// operator pressed, not the measured width.
+    #[test]
+    fn the_bw_chip_names_the_preset_in_force() {
+        let presets = vec![("3.0k".to_string(), -2850.0, -150.0), ("Rag".to_string(), -2600.0, -200.0)];
+        let on = active_preset_label(Mode::Lsb, &presets, 700.0, -2850.0, -150.0);
+        assert_eq!(on.as_deref(), Some("3.0k"));
+        assert_eq!(bw_chip_label(Mode::Lsb, -2850.0, -150.0, on.as_deref()), "BW 3.0k");
+        // Off every preset the chip falls back to the width.
+        assert_eq!(active_preset_label(Mode::Lsb, &presets, 700.0, -2700.0, -150.0), None);
+        assert_eq!(bw_chip_label(Mode::Lsb, -2700.0, -150.0, None), "BW 2.5k");
+        // A long name is cut to what the chip has room for.
+        assert_eq!(bw_chip_label(Mode::Lsb, -2600.0, -200.0, Some("Narrower")), "BW Narr");
+    }
+
+    #[test]
+    fn a_cw_preset_is_matched_about_the_operators_pitch() {
+        let presets = vec![("500".to_string(), 450.0, 950.0)];
+        // Pitch 600: the 500 Hz chip sits on 350..850.
+        let on = active_preset_label(Mode::Cw, &presets, 600.0, 350.0, 850.0);
+        assert_eq!(on.as_deref(), Some("500"));
+        assert_eq!(active_preset_label(Mode::Cw, &presets, 600.0, 450.0, 950.0), None);
+    }
+
     #[test]
     fn the_bw_chip_never_outgrows_its_reservation() {
         let (ctx, input) = desktop_ctx();
@@ -11313,13 +11723,15 @@ mod tests {
                     (0.0, crate::input::MIN_FILTER_HZ),
                     (150.0, 2850.0),
                 ] {
-                    let label = bw_chip_label(mode, lo, hi);
+                    for name in [None, Some("3.0k"), Some("8.8k")] {
+                    let label = bw_chip_label(mode, lo, hi, name);
                     let w = crate::chrome::chip_width(ui, &label, None);
                     if w > reserved + 0.5 {
                         over.push(format!(
                             "{mode:?} {lo}..{hi} reads {label:?} at {w} pt, over the \
                              {reserved} pt reserved"
                         ));
+                    }
                     }
                 }
             }
@@ -11357,7 +11769,8 @@ mod tests {
             // desktop; the top panel's 8+8 margin and `angled_frame`'s 10+10
             // come off it before the packer sees it.
             let avail = 1400.0 - 16.0 - 20.0;
-            for mode in [Mode::Lsb, Mode::Nfm, Mode::Wfm, Mode::Drm] {
+            // CW too: it carries BIN and APF on top of the plain run.
+            for mode in [Mode::Lsb, Mode::Cw, Mode::Nfm, Mode::Wfm, Mode::Drm] {
                 let boxes = cat_rig_strip_boxes(ui, mode, false);
                 let widths: Vec<f32> = boxes.iter().map(|b| b.w).collect();
                 assert_eq!(

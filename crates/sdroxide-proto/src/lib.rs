@@ -2170,18 +2170,93 @@ use sdroxide_types::{
 /// whole, so the appended fields move their layout. `#[serde(default)]`, so a
 /// `radio.json` written before this loads unchanged — and is carried over
 /// unconfirmed. `PROTO_VERSION` 258 → 259, `VERSION_BYTE` 0x4E → 0x4F.
-/// v260: **SAT lock CTCSS tone.** `SatLockConfig` gains `ctcss_hz: Option<f64>`
-/// last, so a CAT rig can set the tone on VFO B. `PROTO_VERSION` 259 -> 260,
-/// `VERSION_BYTE` 0x4F -> 0x50. A downstream (fork) change.
-/// v261: **I/Q ring buffer (time shift).** `Backend::TimeShift`,
+/// v260: **the transmit refusal is typed.** [`sdroxide_types::TxBlock`] gains
+/// serde, `RadioEvent::TxRefused(TxBlock, f64)` and `ServerMsg::TxRefused(TxBlock,
+/// f64)` are appended last: a key-down refused by the band list used to travel as
+/// an English `Notice`; now it carries the reason and the frequency, and the
+/// screen words it in the operator's language. `PROTO_VERSION` 259 → 260,
+/// `VERSION_BYTE` 0x4F → 0x50.
+/// v264: decoded CW over UDP. [`sdroxide_types::WsjtxConfig`] gains `cw_text`
+/// ([`sdroxide_types::CwTextConfig`]) on its tail, beside the N1MM broadcast it
+/// sits with. `WsjtxConfig` rides `Command::SetWsjtxConfig` whole, so a v263
+/// peer handed one reads the extra bytes as the start of the next message. The
+/// same change as upstream's v171. `PROTO_VERSION` 263 → 264, `VERSION_BYTE`
+/// 0x53 → 0x54.
+/// v265: **an HPSDR board's second ADC as a second aerial.**
+/// [`sdroxide_types::HpsdrConfig`] gains `diversity`, `div_mode`, `div_taps`,
+/// `div_rate` and `div_frozen` at its tail, for a Protocol 2 board that streams its two ADCs as a
+/// synced DDC pair (the TRX-DUO firmware v0.7.0, piHPSDR, Thetis). The struct
+/// rides inside `RadioConfig`, which crosses the link whole in
+/// `ServerMsg::RadioConfig` and `Command::SetRadioConfig`, so a v264 peer reads
+/// every field after it out of step. `#[serde(default)]`, so a `radio.json`
+/// written before this loads unchanged, with Diversity off. `PROTO_VERSION`
+/// 264 → 265, `VERSION_BYTE` 0x54 → 0x55.
+///
+/// v266: a band-plan sub-segment carries an optional `label` (the operator's
+/// own name for it on the waterfall strip), so the `band_plan` in
+/// `StationConfig` changes layout and both ends have to agree.
+///
+/// v267: [`sdroxide_types::Command`] gains `ClearMemories`, appended; a v266
+/// peer has no variant to decode it into.
+///
+/// v268: **what an aircraft says about its own flight.**
+/// [`sdroxide_types::AdsbAircraft`] gains, at its tail, `selected_altitude_ft`,
+/// `selected_heading_deg`, `qnh_hpa`, `ias_kt`, `tas_kt`, `heading_deg`,
+/// `nav_modes`, `adsb_version`, `nac_p`, `nac_v` and `sil`, read from the
+/// target-state, operational-status and airspeed squitters. The struct rides in
+/// the aircraft table every half second, so a v267 peer reads the table out of
+/// step. `PROTO_VERSION` 267 → 268, `VERSION_BYTE` 0x57 → 0x58.
+///
+/// v269: **the CW peak filter.** [`sdroxide_types::RxState`] gains `cw_peak`
+/// ([`sdroxide_types::CwPeak`]: on, width, gain) at its tail, and `Command`
+/// gains `SetCwPeak` last. `RxState` rides `RadioState` twice, so a v268 peer
+/// reads the whole state out of step. `PROTO_VERSION` 268 → 269,
+/// `VERSION_BYTE` 0x58 → 0x59.
+///
+/// v270: **the radiosonde decoder.** [`sdroxide_types::RadioState`] gains
+/// `sonde` ([`sdroxide_types::SondeSettings`]: on, channel) at its tail, and
+/// `Command` gains `SetSondeConfig` last. `RadioState` crosses the link whole,
+/// so a v269 peer reads the extra bytes as the start of the next field. The
+/// live tracks are engine-side only (`RadioEvent::SondeStatus`), bridged
+/// nowhere. `PROTO_VERSION` 269 → 270, `VERSION_BYTE` 0x59 → 0x5A.
+///
+/// v271: the radiosonde lane can scan the window. [`sdroxide_types::SondeSettings`]
+/// gains `scan` at its tail. The struct rides `RadioState` and
+/// `Command::SetSondeConfig` whole, so a v270 peer reads the extra byte as the
+/// start of the next field. `PROTO_VERSION` 270 → 271, `VERSION_BYTE` 0x5A → 0x5B.
+///
+/// v272: **the VOR read-out.** `ServerMsg` gains `VorStatus(Box<VorStatus>)`
+/// last: the radial, the ident and the lock of the beacon the receiver is
+/// parked on ([`sdroxide_types::VorStatus`]), twice a second while the lane
+/// runs and once when it starts, stops or is refused. Cached by the server and
+/// replayed on connect. A v271 peer has no variant to decode it into.
+/// `PROTO_VERSION` 271 → 272, `VERSION_BYTE` 0x5B → 0x5C.
+/// v273: **the power per band.** [`sdroxide_types::RadioConfig`] gains
+/// `tx_band_power_w` at its tail: the watts the station makes on each band at
+/// full drive, as the operator states them, so a radio with no power sensor can
+/// show its transmit power in watts. `RadioConfig` rides
+/// `ServerMsg::RadioConfig` and `Command::SetRadioConfig` whole, so the appended
+/// field moves its layout. `#[serde(default)]`, so a `radio.json` written before
+/// this loads unchanged. `PROTO_VERSION` 272 → 273, `VERSION_BYTE` 0x5C → 0x5D.
+///
+/// v274: **QO-100, HFDL and radiosonde read-outs reach remote and web clients.**
+/// `ServerMsg` gains `Qo100Status`, `HfdlStatus` and `SondeStatus(Box<..>)`,
+/// appended last in that order. They carried the beacon lock, the HFDL decode
+/// log and the sonde tracks, which stayed on the station until now. Cached by
+/// the server and replayed on connect. A v273 peer has no variant to decode
+/// them into. `PROTO_VERSION` 273 → 274, `VERSION_BYTE` 0x5D → 0x5E.
+/// v275: **SAT lock CTCSS tone.** `SatLockConfig` gains `ctcss_hz: Option<f64>`
+/// last, so a CAT rig can set the tone on VFO B. A downstream (fork) change,
+/// v260 before the merge with upstream 2.3. `PROTO_VERSION` 274 -> 275.
+/// v276: **I/Q ring buffer (time shift).** `Backend::TimeShift`,
 /// `RadioConfig::timeshift_play`, `RadioState::timeshift` and
-/// `Command::SetTimeShift`, each appended last. `PROTO_VERSION` 260 -> 261,
-/// `VERSION_BYTE` 0x50 -> 0x51. A downstream (fork) change.
-/// v262: `PlaybackCommand::Hold` appended (a buffer playback held while its
-/// tab is not on show). `PROTO_VERSION` 261 -> 262, `VERSION_BYTE` 0x51 ->
-/// 0x52. A downstream (fork) change.
-pub const PROTO_VERSION: u16 = 262;
-const VERSION_BYTE: u8 = 0x52;
+/// `Command::SetTimeShift`, each appended last, after upstream's own appends.
+/// A downstream (fork) change, v261 before the merge. `PROTO_VERSION` 275 -> 276.
+/// v277: `PlaybackCommand::Hold` appended (a buffer playback held while its
+/// tab is not on show). A downstream (fork) change, v262 before the merge.
+/// `PROTO_VERSION` 276 -> 277, `VERSION_BYTE` 0x5E -> 0x61.
+pub const PROTO_VERSION: u16 = 277;
+const VERSION_BYTE: u8 = 0x61;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {
@@ -2744,6 +2819,39 @@ pub enum ServerMsg {
     ///
     /// Appended last, for the usual reason.
     AudioLevel(Box<sdroxide_types::AudioLevel>),
+
+    /// `RadioEvent::TxRefused`: the engine refused a key-down under the
+    /// operator's transmit band list — why, and the frequency in Hz.
+    ///
+    /// Appended last, for the usual reason.
+    TxRefused(sdroxide_types::TxBlock, f64),
+
+    /// The dynamic-DNS worker's last answer.
+    ///
+    /// From the **engine**, because the name has to point at the address of the
+    /// machine that is heard: a headless station updates with no screen open,
+    /// and a screen on a laptop driving a remote station must not send its own
+    /// address to the provider. Only the provider's word travels — never the
+    /// update address, which carries the operator's token.
+    DyndnsAnswer {
+        at_unix: i64,
+        ok: bool,
+        text: String,
+    },
+    /// The VOR beacon the receiver is parked on: radial, ident and how well
+    /// the two 30 Hz signals are heard, with why the lane is not running when
+    /// it is not. A whole snapshot, twice a second while it runs — see
+    /// [`sdroxide_types::VorStatus`]. Appended last.
+    VorStatus(Box<sdroxide_types::VorStatus>),
+    /// The QO-100 beacon tracker: lock, measured offset and the auto-apply
+    /// bookkeeping. A whole snapshot. Appended last.
+    Qo100Status(sdroxide_types::Qo100Status),
+    /// The HFDL decoder: level, counters and the rolling decode log, a whole
+    /// snapshot each time. Appended last.
+    HfdlStatus(sdroxide_types::HfdlStatus),
+    /// The radiosonde decoder: level and the sondes heard with their tracks,
+    /// a whole snapshot each time. Appended last.
+    SondeStatus(Box<sdroxide_types::SondeStatus>),
 }
 
 /// What [`ServerMsg::ClientSettings`] carries.
@@ -3089,6 +3197,10 @@ mod tests {
                 // The FSK ID a station sent after its picture, which travels
                 // as a whole string rather than a code — it is a callsign.
                 rx_id: Some("OE1XYZ".to_string()),
+                // Why the last frame was not kept, which the panel says out
+                // loud — appended to the status rather than its own message
+                // (PROTO_VERSION 262 → 263).
+                not_saved: Some(sdroxide_types::SstvDrop::NotAPicture),
                 ..SstvStatus::default()
             }),
         ];
@@ -3424,7 +3536,137 @@ mod tests {
         // Byte 0 is `VERSION_BYTE`; byte 1 is the variant index (< 128 here).
         let (a, b) = (encode(&slide).unwrap()[1], encode(&level).unwrap()[1]);
         assert_eq!(b, a + 1, "AudioLevel must directly follow DabSlide");
-        assert_eq!((PROTO_VERSION, VERSION_BYTE), (260, 0x50));
+    }
+
+    /// `TxRefused` rides last, after `AudioLevel`; the version is pinned here.
+    #[test]
+    fn the_tx_refused_message_is_appended_last() {
+        let level = ServerMsg::AudioLevel(Box::new(sdroxide_types::AudioLevel::silent()));
+        let why = sdroxide_types::TxBlock::BandOff(sdroxide_types::Band::M40);
+        let refused = ServerMsg::TxRefused(why, 7_074_000.0);
+        let bytes = encode(&refused).unwrap();
+        let (a, b) = (encode(&level).unwrap()[1], bytes[1]);
+        assert_eq!(b, a + 1, "TxRefused must directly follow AudioLevel");
+        match decode::<ServerMsg>(&bytes).unwrap() {
+            ServerMsg::TxRefused(w, hz) => assert_eq!((w, hz), (why, 7_074_000.0)),
+            _ => panic!("TxRefused did not round-trip"),
+        }
+        assert_eq!((PROTO_VERSION, VERSION_BYTE), (269, 0x59));
+    }
+
+    /// The dynamic-DNS answer rides last on [`ServerMsg`], and it has to: the
+    /// variant was appended, so an older peer reads every message it knows and
+    /// this one simply is not among them.
+    ///
+    /// It comes from the engine and not the screen on purpose — the name has to
+    /// point at the address of the machine that is heard, and a headless station
+    /// has no screen at all. Only the provider's word travels; the update
+    /// address carries the operator's token and never leaves the engine.
+    #[test]
+    fn the_dyndns_answer_is_appended_last() {
+        let answer =
+            ServerMsg::DyndnsAnswer { at_unix: 1_790_000_000, ok: true, text: "good".into() };
+        let bytes = encode(&answer).unwrap();
+        // The position, not just the round trip: a variant inserted mid-enum
+        // would round-trip perfectly and still shift every peer's reading of
+        // what follows. The last variant's index moves when one is appended,
+        // and this line is then the conscious edit that a bump requires.
+        // **The position, not just the round trip.** A variant inserted mid-enum
+        // would round-trip perfectly and still shift every peer's reading of
+        // what follows. 81 is where this one sits; appending another variant
+        // moves it, and this line is then the conscious edit a bump requires.
+        assert_eq!(bytes[1], 81, "DyndnsAnswer is no longer the last variant");
+        match decode::<ServerMsg>(&bytes).unwrap() {
+            ServerMsg::DyndnsAnswer { at_unix, ok, text } => {
+                assert_eq!((at_unix, ok, text.as_str()), (1_790_000_000, true, "good"));
+            }
+            other => panic!("the answer did not round-trip: {other:?}"),
+        }
+        assert_eq!((PROTO_VERSION, VERSION_BYTE), (269, 0x59));
+    }
+
+    /// The VOR read-out rides the wire whole, locked or not, and the message is
+    /// the last variant, so a slip in the discriminant would show here.
+    #[test]
+    fn a_vor_status_round_trips() {
+        for st in [
+            sdroxide_types::VorStatus {
+                running: true,
+                freq_hz: 114_100_000.0,
+                radial_deg: 138.5,
+                var_depth: 0.3,
+                ref_depth: 0.17,
+                deviation_hz: 480.0,
+                locked: true,
+                ident: Some("BBG".into()),
+                ..Default::default()
+            },
+            sdroxide_types::VorStatus {
+                unavailable: Some(sdroxide_types::VorUnavailable::OutsideWindow),
+                ..Default::default()
+            },
+        ] {
+            let m = ServerMsg::VorStatus(Box::new(st));
+            let back: ServerMsg = decode(&encode(&m).unwrap()).unwrap();
+            assert_eq!(back, m);
+        }
+    }
+
+    /// The QO-100, HFDL and radiosonde read-outs ride the wire whole, and the
+    /// three are the last variants, so a slip in a discriminant shows here.
+    #[test]
+    fn the_qo100_hfdl_and_sonde_statuses_round_trip() {
+        let q = ServerMsg::Qo100Status(sdroxide_types::Qo100Status {
+            running: true,
+            locked: true,
+            offset_hz: -1234.5,
+            blocks_tried: 12,
+            blocks_locked: 9,
+            ..Default::default()
+        });
+        let h = ServerMsg::HfdlStatus(sdroxide_types::HfdlStatus {
+            running: true,
+            level_dbfs: -71.5,
+            bursts: 40,
+            decodes: 3,
+            ..Default::default()
+        });
+        let s = ServerMsg::SondeStatus(Box::new(sdroxide_types::SondeStatus {
+            running: true,
+            ..Default::default()
+        }));
+        for m in [q, h, s] {
+            let back: ServerMsg = decode(&encode(&m).unwrap()).unwrap();
+            assert_eq!(back, m);
+        }
+    }
+
+    /// What an aircraft says about its own flight crosses the wire with the
+    /// aircraft table, and a table with none of it still reads back.
+    #[test]
+    fn an_aircraft_with_its_own_flight_data_round_trips() {
+        let mut full = sdroxide_types::AdsbAircraft::new(0xA05629, 1_000);
+        full.selected_altitude_ft = Some(16_992);
+        full.selected_heading_deg = Some(66.8);
+        full.qnh_hpa = Some(1012.8);
+        full.ias_kt = Some(250.0);
+        full.tas_kt = Some(375.0);
+        full.heading_deg = Some(243.98);
+        full.nav_modes = Some(sdroxide_types::NAV_AUTOPILOT | sdroxide_types::NAV_LNAV);
+        full.adsb_version = Some(2);
+        full.nac_p = Some(10);
+        full.nac_v = Some(2);
+        full.sil = Some(3);
+        let bare = sdroxide_types::AdsbAircraft::new(0x484006, 1_000);
+        let status = sdroxide_types::AdsbStatus {
+            aircraft: vec![full.clone(), bare.clone()],
+            ..Default::default()
+        };
+        let bytes = encode(&ServerMsg::AdsbStatus(Box::new(status))).unwrap();
+        match decode::<ServerMsg>(&bytes).unwrap() {
+            ServerMsg::AdsbStatus(s) => assert_eq!(s.aircraft, vec![full, bare]),
+            other => panic!("the table did not round-trip: {other:?}"),
+        }
     }
 
     /// postcard is positional: a field inserted mid-struct shifts every byte
@@ -3444,19 +3686,30 @@ mod tests {
         let digi = postcard::to_allocvec(&sdroxide_types::DigiConfig::default()).unwrap();
         let radio = postcard::to_allocvec(&sdroxide_types::RadioConfig::default()).unwrap();
         let net = postcard::to_allocvec(&sdroxide_types::NetworkConfig::default()).unwrap();
+        // 481 since SSTV's sync-pulse setting and its save-everything switch
+        // were appended at the tail (PROTO_VERSION 262 → 263). Appended, so an
+        // older peer reads the struct it knows and the new bytes are simply not
+        // there.
         assert_eq!(
             (digi.len(), fnv1a(&digi)),
-            (479, 221_087_630_763_656_457),
+            (481, 5_599_147_536_364_706_919),
             "DigiConfig's wire layout shifted — append fields, never insert them"
         );
+        // 897 since `HpsdrConfig` gained its five Diversity fields (a bool, a
+        // mode, the taps, the rate and the hold: 8 bytes) at its own tail
+        // (PROTO_VERSION 264 → 265). `HpsdrConfig` sits inside `RadioConfig`,
+        // so this moves what follows it: that is what the bump is for.
         assert_eq!(
             (radio.len(), fnv1a(&radio)),
-            (889, 17_500_317_737_597_158_402),
+            (897, 1_396_573_632_080_966_650),
             "RadioConfig's wire layout shifted — append fields, never insert them"
         );
+        // 316 since the two Dynamic DNS fields were appended at the end
+        // (PROTO_VERSION 260 → 261). Appended, so an older peer reads the
+        // struct it knows and the two new bytes are simply not there.
         assert_eq!(
             (net.len(), fnv1a(&net)),
-            (314, 15_307_633_050_357_107_781),
+            (316, 9_696_214_884_124_040_590),
             "NetworkConfig's wire layout shifted — append fields, never insert them"
         );
     }
@@ -3620,6 +3873,39 @@ mod tests {
         assert_eq!(back, m);
     }
 
+    /// The WSJT-X / N1MM / decoded-CW output configuration, both ways.
+    ///
+    /// Worth its own test for `roundtrip_station_config`'s reason. It rides
+    /// `Command::SetWsjtxConfig` **whole**, and v264 appended `cw_text` to it:
+    /// a field the encoder carries but the decoder drops does not fail, it
+    /// silently arrives as its default, and the operator's setting is simply
+    /// never applied.
+    ///
+    /// Filled in rather than defaulted, and every field different from its
+    /// neighbour, so a field-order slip shows instead of hiding behind two
+    /// equal values.
+    #[test]
+    fn roundtrip_wsjtx_config() {
+        use sdroxide_types::{CwTextConfig, N1mmConfig, WsjtxConfig};
+
+        let cfg = WsjtxConfig {
+            enabled: true,
+            host: "192.0.2.7".into(),
+            port: 2238,
+            id: "SDR Oxide Brown".into(),
+            n1mm: N1mmConfig {
+                enabled: true,
+                host: "192.0.2.8".into(),
+                port: 12060,
+                station: "SHACK-2".into(),
+            },
+            cw_text: CwTextConfig { enabled: true, host: "192.0.2.9".into(), port: 9998 },
+        };
+        let cmd = ClientMsg::Command(Command::SetWsjtxConfig(cfg));
+        let back: ClientMsg = decode(&encode(&cmd).unwrap()).unwrap();
+        assert_eq!(back, cmd);
+    }
+
     /// The interface configuration, both ways.
     ///
     /// Worth its own test for `roundtrip_station_config`'s reason: every field
@@ -3670,6 +3956,13 @@ mod tests {
             tx_drive_trim: vec![
                 sdroxide_types::BandDriveTrim { band: sdroxide_types::Band::M160, db: -4.5 },
                 sdroxide_types::BandDriveTrim { band: sdroxide_types::Band::M6, db: 2.0 },
+            ],
+            // The last field in the struct: a `Vec` of rows, a band and a
+            // float each. Two rows far apart in `Band`'s order, so a read a
+            // byte out of step cannot land on the right pair by luck.
+            tx_band_power_w: vec![
+                sdroxide_types::BandPower { band: sdroxide_types::Band::M20, watts: 100.0 },
+                sdroxide_types::BandPower { band: sdroxide_types::Band::Gen, watts: 4.5 },
             ],
             converter_offset_hz: 125_000_000.0,
             // The transmit converter is an enum with a payload on one variant
@@ -3835,6 +4128,47 @@ mod tests {
             let st = ServerMsg::State(state);
             assert_eq!(decode::<ServerMsg>(&encode(&st).unwrap()).unwrap(), st);
         }
+    }
+
+    /// The CW peak filter crosses the wire both ways: the command, and the
+    /// receiver field that tells a remote client where it is. Set away from
+    /// its default on both receivers, so a field that decoded into its default
+    /// would fail here rather than pass silently.
+    #[test]
+    fn roundtrip_cw_peak() {
+        let peak = sdroxide_types::CwPeak { on: true, width_hz: 50.0, gain_db: 12.5 };
+        for rx in [sdroxide_types::RxId::Main, sdroxide_types::RxId::Sub] {
+            let m = ClientMsg::Command(Command::SetCwPeak { rx, peak });
+            assert_eq!(decode::<ClientMsg>(&encode(&m).unwrap()).unwrap(), m);
+        }
+        let mut state = RadioState::default();
+        state.rx[0].cw_peak = peak;
+        state.rx[1].cw_peak = sdroxide_types::CwPeak { on: true, width_hz: 180.0, gain_db: 3.0 };
+        let st = ServerMsg::State(state.clone());
+        let back = decode::<ServerMsg>(&encode(&st).unwrap()).unwrap();
+        assert_eq!(back, st);
+        let ServerMsg::State(back) = back else { panic!("not a state") };
+        assert_eq!(back.rx[0].cw_peak, peak);
+        assert_ne!(back.rx[1].cw_peak, sdroxide_types::CwPeak::default());
+    }
+
+    /// The radiosonde lane's settings cross the wire both ways: the command,
+    /// and the state field that tells a remote client whether it runs and on
+    /// which channel. Set away from the default so a field that decoded into
+    /// its default would fail here.
+    #[test]
+    fn roundtrip_sonde_config() {
+        let cfg = sdroxide_types::SondeSettings { enabled: true, frequency_hz: 404_500_000.0, scan: true };
+        let m = ClientMsg::Command(Command::SetSondeConfig(cfg));
+        assert_eq!(decode::<ClientMsg>(&encode(&m).unwrap()).unwrap(), m);
+        let mut state = RadioState::default();
+        state.sonde = cfg;
+        let st = ServerMsg::State(state);
+        let back = decode::<ServerMsg>(&encode(&st).unwrap()).unwrap();
+        assert_eq!(back, st);
+        let ServerMsg::State(back) = back else { panic!("not a state") };
+        assert_eq!(back.sonde, cfg);
+        assert_ne!(back.sonde, sdroxide_types::SondeSettings::default());
     }
 
     /// The per-mode transmit-audio level, over the wire in both directions

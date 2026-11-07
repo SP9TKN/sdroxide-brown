@@ -652,7 +652,8 @@ mode. What is in the box never changes; only where the two rows are cut does.
   refusing it. The sub receiver still has to live inside the span, so if it was
   parked outside the new one it is moved back in.
 - **BW** — the receive filter as a number. The chip reads the passband width
-  the receiver is running (`BW 2.7k`, `BW 500`), and clicking it opens the
+  the receiver is running (`BW 2.7k`, `BW 500`) — or, when the passband is one
+  of the mode's preset chips, that chip's name (`BW 3.0k`) — and clicking it opens the
   width, the two edges and the mode's standard filters as fields you can type
   into. The panadapter's grips are the quick way to place a passband by eye
   against what is on the band; this is where an exact figure — 2200, 2700,
@@ -702,6 +703,16 @@ mode. What is in the box never changes; only where the two rows are cut does.
   **SAM**, **WFM** or **DRM**: on broadcast audio the sustained notes of the
   programme are exactly what it cancels, so it took the station away with the
   whistle (issue #434).
+- **APF** (CW only) — the CW peak filter: a narrow peak centred on the CW
+  pitch, which lifts the signal you are copying above the noise and the stations
+  beside it. It follows the pitch, so moving the pitch moves the peak. Click the
+  chip for its switch, its **width** (20–200 Hz) and its **lift** (1–20 dB); it
+  sits ahead of the AGC, so a large lift is levelled rather than played louder,
+  and the decoders still hear the signal as it arrived. Remembered for CW like
+  the other per-mode settings. To take it out of the audio, untick it — nothing
+  else changes. Greyed on a radio whose own audio you hear (a rig on a sound
+  card, or a transceiver beside a panadapter receiver): the filter works on the
+  audio demodulated here, so there it could not act.
 - **NR** — noise reduction on the audio, with five selectable engines. The button
   always reads just `NR` and lights when noise reduction is in circuit — that is
   all it tells you, and it never changes width under the buttons beside it. Click
@@ -924,6 +935,24 @@ own bandwidth control does. The presets are taken as written except in **CW**,
 where they are re-centred on your own sidetone pitch, so a 250 Hz filter is
 250 Hz about the note you copy at rather than about somebody else's 700.
 
+Any preset can be made your own. **Right-click** its chip and an editor opens
+under the chips: a **label** of up to eight characters, the **Lo** and **Hi**
+edges in hertz from the carrier, and **Use current** to take the edges of the
+filter you have now. **Save** puts your preset in place of the built-in one and
+selects it; **Reset** brings the built-in back. Each mode keeps its own, so
+changing a USB chip leaves LSB's alone. They are kept per machine in
+`filter_presets.json`.
+
+After the presets comes a fifth chip, **M+**, your own memory for that mode.
+While it is empty a click stores the passband you have now in it (labelled with
+its width) and a right-click opens the editor to type one; once filled it is a
+chip like the others — click to recall, right-click to edit, **Reset** to empty
+it. The **BW** chip carries the name of whichever chip matches the filter in
+force, so you can tell which setting is applied; on a passband that matches
+none it reads the width. Resting the pointer on the **BW** chip raises a large
+reminder of all this for ten seconds; a click on the chip puts it away until
+the next time the pointer comes back.
+
 In **AM, SAM, DSB, ISB and the FM modes** the two edges move together: the passband
 is a channel carved out about the carrier, both halves carry the same signal,
 and narrowing one alone would throw away half the audio while letting the
@@ -1010,7 +1039,7 @@ mode: a little noise reduction helps a weak SSB voice and only gets in the way
 of an FT8 decoder, and a slow AGC is kinder to a signal sitting in the noise
 than the fast one that sounds right on a strong local. So each mode carries a
 set of starting values for **AGC**, **Man**, **SQL**, **NR**, **ANC**, **BIN**,
-WFM's **ST**, and the receive **tone** and **LOUDNESS** of the **EQ** popup, and
+CW's **APF**, WFM's **ST**, and the receive **tone** and **LOUDNESS** of the **EQ** popup, and
 selecting a mode — here, or on a CAT rig's own controls — lays its own on the
 receiver. The tone and LOUDNESS are **off in every mode** until you switch them
 on, so ticking LOUDNESS for a broadcast in AM leaves your SSB and FT8 exactly as
@@ -1871,6 +1900,10 @@ or to keep as a backup. Not everything survives the trip: CHIRP's format has no
 place for a folder, an RTTY modem setup or an antenna socket, and its `Mode`
 column is the *modulation*, so a channel stored in a digital mode exports as the
 sideband it rides on. The frequency, the name, the shift and the tone all do.
+
+**CLEAR** deletes every channel at once, for a list imported by the hundred. It
+asks first: the chip turns into **SURE?**, and only a second click there clears
+the list. Folders stay.
 
 The **Sort** row above the list says what order it is drawn in — **Stored** (as
 stored, the historic order), **Name** (ignoring case), **Freq**, or **Band**
@@ -6197,8 +6230,8 @@ The card never asks the internet anything: an aircraft you have not opened or
 looked up simply has no online lines.
 
 A **click** on an aircraft pins its card beside it. The pin stays while you pan
-and zoom, and a click on empty map does not close it; a click on another
-aircraft moves it, **✕** or **Esc** closes it, and it closes by itself when the
+and zoom; a click on another aircraft moves it, a click on empty map, **✕** or
+**Esc** closes it, and it closes by itself when the
 aircraft drops off the map. In the pinned card the **Planespotters** link opens
 the photo's page, and the picture is shown if it has already been loaded.
 
@@ -6230,6 +6263,26 @@ only for aircraft whose card has been looked up; when a word begins `type:` or
 `op:` the box says how many aircraft that leaves out (*3 of 20 aircraft without
 online data — open their card*). The search is not saved: closing the program
 clears it.
+
+**Radiosondes.** The **SONDE** button in the AIRCRAFT window's column decodes Vaisala
+RS41 weather-balloon sondes (400–406 MHz). It is a view like *Cards*, not a radio mode:
+pressing it switches the decoder on and tunes the radio to the sonde channel (403.000 MHz
+at first; change it in the *Channel* box, 400–406.1 MHz), so the channel lies inside the
+sample window. Each sonde heard is drawn on the map with the track it has flown — a ring
+while it climbs, a triangle once it falls under its parachute, a cross when it has been
+silent for a minute — and a table under the map gives its serial, altitude, climb rate,
+speed, channel, battery, air temperature, humidity and pressure (when the model sends them) and when it was last heard. An RS41 gives temperature and humidity only after it has sent its calibration table, up to a minute after it is first heard; an iMet-4 gives all three at once. Hover a mark for the position and the
+distance from your station. *Export flight* under the table saves the selected sonde's
+flight (the newest if none is selected) as a **KML** track for Google Earth or a **CSV**
+table for a spreadsheet (with the air temperature, humidity and pressure heard at each point, empty when the sonde sent none). The *Online (SondeHub)* box, off until you tick it, also
+shows the sondes other stations have heard within 400 km (hollow blue diamonds): it only
+reads SondeHub's public list, sending your locator rounded to 0.1° and the radius, and
+uploads nothing; it needs the locator set in the digital-mode setup. The *Scan* box looks across the whole sample window for sonde
+carriers instead of listening on one channel, and decodes up to four sondes at once, one
+lane per carrier (a lane is dropped two minutes after its carrier goes; what it heard
+stays listed). The window has to cover the sondes: centre the radio with the *Channel*
+box, and note that a 2.4 MS/s receiver sees about 2.4 MHz of the 5.85 MHz band. The decoder needs a wideband source (a receiver that sends
+I/Q); it is off for a rig that only hands over audio. The setting is kept in `sonde.json`.
 
 **Export.** The **CSV** and **JSON** buttons under *Export* in the AIRCRAFT window
 save the tracked aircraft as a table you can open in a spreadsheet or feed to a
@@ -8232,7 +8285,7 @@ The file is one row per line, in **megahertz**, and it explains itself in a
 | List | What it sets |
 | --- | --- |
 | `bands` | The allocations. `band` is one of `Lw` `Mw` `M160` `M80` `M60` `M40` `M30` `M20` `M17` `M15` `M12` `M10` `M11` `M6` `M4` `Fm` `M2` `M125` `M70` `Cm33` `Cm23` `Cm13` `Cm9` `Cm6` `Cm3` — metres up to 2 m, then the band's own name, `Cm` from 33 cm up because `M6` was already 6 m, and `Lw`, `Mw`, `Sw`, `Fm` for the broadcast services (see the bullet above for what `Sw` deliberately overlapping the amateur bands does). Leave a band out and the region does not have it — with one exception, below. |
-| `segments` | The CW / data / phone / beacon / all-modes blocks on the waterfall strip. `kind` is `Cw`, `Digi`, `Phone`, `Beacon` or `All`. |
+| `segments` | The CW / data / phone / beacon / all-modes blocks on the waterfall strip. `kind` is `Cw`, `Digi`, `Phone`, `Beacon` or `All`; an optional `label` (`"label": "CONTEST"`) names the block on the strip instead of the kind, which still sets its colour. |
 | `psk_windows` | Where the PSK31 skimmer listens. |
 | `rtty_windows` | Where the RTTY skimmer listens. |
 
@@ -9772,6 +9825,26 @@ involved:
   jack makes no power at all, and the relay is deliberately held in receive so
   the antenna connector stays on the receiver. Ignored on boards other than a
   Hermes Lite.
+- **Second aerial on ADC 2 (diversity)** — streams the board's two ADCs as one
+  synced pair: the first aerial on ADC 1, a second one on ADC 2, both on the
+  same frequency and the same instant. **Protocol 2 only, on DDC 1, and only on
+  a board whose firmware offers Diversity** — the TRX-DUO from firmware v0.7.0
+  (the Red Pitaya clone with two 16-bit ADCs), piHPSDR and Thetis use the same
+  request. DDC 2 is then the second aerial and cannot be a radio of its own.
+  Takes effect on **Apply**, because the board is told how to stream when the
+  DDC is attached. Asked for on any other board, the radio opens without it
+  and the log says why.
+
+  **Diversity taps** sets the length of the adaptive filter (one tap is a gain
+  and a phase; each further tap equalises one sample period of the difference
+  between the two aerials). The main window's **DIV** strip then appears with
+  **Cancel** (null a local noise source such as a switched-mode supply or a
+  neighbour's inverter — the second aerial wants to hear the noise and as little
+  of the band as possible) or **Combine** (add the two in the phase that makes
+  them reinforce, filling in HF fades), the adaptation rate, hold and restart,
+  as on a LimeSDR or an RSPduo
+  ([§6.2.17](#6217-limesdr-family--limerfe-limesuite)). Set the two aerials to
+  about the same noise floor. *Not yet verified on a real TRX-DUO.*
 - **Invert spectrum (Swap I/Q)** — mirrors the board's spectrum about the tuned
   frequency, on transmit as well as receive. **On by default**, because a
   Hermes Lite 2 needs it. Turn it *off* only if signals appear on the wrong side
@@ -13902,11 +13975,26 @@ fails on 4532, the usual cause is a real `rigctld` already running.
 
 Supported: frequency, mode and passband, PTT, VFO A/B and split (including split
 frequency and mode), RIT and XIT, the `RFPOWER` / `AF` / `MICGAIN` / `STRENGTH`
-levels, the `NB` / `NR` / `ANF` / `MUTE` functions, the `XCHG` / `CPY` /
-`TOGGLE` / `BAND_UP` / `BAND_DOWN` / `TUNE` VFO operations, and the voice keyer
+/ `RF` / `SQL` / `AGC` / `NR` / `APF` levels, the `NB` / `NR` / `ANF` / `MUTE` / `APF` functions, the
+`XCHG` / `CPY` / `TOGGLE` / `BAND_UP` / `BAND_DOWN` / `TUNE` VFO operations, and
+the voice keyer
 (`send_voice_mem 1`…`10`, `stop_voice_mem` — see
 [2.11](#211-voice-keyer)). The voice keyer obeys **Allow clients to transmit**
 like PTT does.
+
+`RF` is the receiver's front-end gain — the stage the top bar's **Gain** slider
+moves — as 0 to 1 across that stage's range, landing on its own steps. A radio
+with no RX gain the software can set has no `RF` level and does not advertise
+one. On a PlutoSDR whose own AGC is running, the part ignores the setting, as
+it ignores the slider. `SQL` is the squelch threshold, 0 open to 1 closed. `AGC` is Hamlib's
+`RIG_AGC_*` number: 0 off, 2 fast, 5 medium, 3 slow. The `NR` level is the
+strength (a third, two thirds, 1 for low, medium, high) of the engine chosen in
+the NR panel, which it leaves alone; `U NR 1` brings back the engine and
+strength last on. `APF` is the **APF** chip's CW peak filter: the function is
+its switch, and the level its width — 0 the widest bell (200 Hz), 1 the
+narrowest (20 Hz), linear between; the lift stays the one set in the popup.
+Both are refused outside CW, and a rig that hands over its own demodulated
+audio has neither.
 
 Setting up clients:
 
@@ -14047,6 +14135,25 @@ For the modes no logger speaks — RTTY, PSK, Olivia, THOR, MFSK, DominoEX, Hell
 CW and WSPR — there is a plainer feed beside these two: see
 [§6.8.4](#684-decoded-text-over-udp).
 
+**Decoded CW over UDP**, also on this page with its own switch, sends the CW
+panel's copy ([2.14](#214-cw-decoding-and-keyboard-sending)) as plain UTF-8
+text, a datagram at a time as it settles — for a station controller, a
+logger's CW window or a script. There is no protocol: a listener appends what
+arrives, and `nc -ul 9998` shows it as it comes. Only settled text goes out,
+never the last word or two the neural decoder is still revising, so nothing
+sent is ever taken back. Each radio has its own switch and sends only its own
+copy; two radios sending to one port arrive interleaved. It is not the JSON
+feed of [§6.8.4](#684-decoded-text-over-udp), which sends a keyboard mode's
+lines only once they are complete, and the CW copy has no line ends.
+
+- **Send to** — `127.0.0.1` for this machine; a LAN address, or this subnet's
+  broadcast address, for others.
+- **Port** — 9998. Not 9999, which the JSON feed's box suggests: a listener
+  waiting for one would otherwise be handed the other's datagrams.
+
+It sends only while the radio is in CW with the panel decoding; the skimmer's
+spots are not part of it.
+
 #### 6.8.4 Decoded text over UDP
 
 The WSJT-X broadcast above speaks a logger's protocol, and it has a message only
@@ -14065,7 +14172,7 @@ pipe-based consumer can read it as lines:
 - **time** and **unix** — UTC, and the same instant in seconds. For a slotted
   mode this is the start of the slot the message was decoded from.
 - **kind** — `decode` (a slotted mode's message), `text` (a keyboard mode's
-  line) or `wspr`.
+  line), `wspr`, or `vdl2` (a message from the VDL2 window's log).
 - **mode** — the mode in force, as the program names it.
 - **dial_hz** — the receive frequency the decode was heard on; **freq_hz** —
   the signal itself, which is the dial plus **audio_hz** where an audio offset
@@ -14074,7 +14181,20 @@ pipe-based consumer can read it as lines:
 - **snr_db** and **dt** — present where the decoder measures them (the FT8
   family and WSPR).
 - **text** — the message, or the decoded line with its trailing newline
-  removed. Only **complete** lines are sent: a half-decoded word waits.
+  removed. Only **complete** lines are sent: a half-decoded word waits. A
+  `vdl2` line carries the message as its window shows it.
+  The ACARS, DSC and HFDL windows feed it too, as `decode` lines whose **mode**
+  is `ACARS`, `DSC` or `HFDL`: ACARS gives the aircraft address, label and text
+  (a frame whose block check failed is not sent), DSC the summary the window
+  shows (format, sender MMSI, target or distress nature), HFDL the event kind
+  and ground station, with the burst's own **freq_hz** and **snr_db**. ACARS and
+  DSC carry the dial as **freq_hz**.
+
+A `vdl2` line, and an HFDL one, has a **freq_hz** that is not the dial plus an
+audio offset: an aircraft's burst is on a fixed channel whatever this receiver is
+tuned to, so the channel is reported on its own and no `audio_hz` is sent. HFDL
+does the same. For all of them only messages that arrive after the feed is
+switched on are sent, never the log that was decoded before it.
 
 A quick check from a shell on the same machine:
 
@@ -14083,8 +14203,8 @@ A quick check from a shell on the same machine:
 Everything is **output only** — nothing is read from this socket, so no program
 on it can tune or key the radio — and an address that cannot be resolved is said
 so in the log and leaves the feed off rather than failing silently. The wideband
-decoders (ACARS, VDL2, HFDL, DSC, NAVTEX, AIS, APRS) keep their own windows and
-are not part of this feed yet.
+decoders NAVTEX, AIS and APRS keep their own windows and are not part of this
+feed yet; VDL2, ACARS, DSC and HFDL are.
 
 ### 6.10 TLE: satellites and their frequencies
 
@@ -17143,6 +17263,7 @@ and not the station's.
 | `broadcast_stations.json` | JSON | *Your own* broadcast stations and corrections, merged over the downloaded schedule ([§10.6](#106-broadcast-stations-on-longwave-and-shortwave)). Never written by sdroxide, and absent until you create it. |
 | `broadcast/` | CSV | The broadcasting season's schedule as downloaded from eibispace.de, one file per season. Managed by sdroxide: refetched when the season changes, and safe to delete. |
 | `sstv_messages.json` | JSON | The overlay message stored for each of the five SSTV transmit slots. |
+| `filter_presets.json` | JSON | Your own receive filter presets: for each one, the mode, which built-in chip it replaces, its label and its two edges in Hz. |
 | `voice_names.json` | JSON | The label given to each of the ten voice-keyer slots. |
 | `voice/` | dir | The voice-keyer recordings (`slot1.wav`…`slot10.wav`), 48 kHz mono. Drop your own WAV in to replace a message. |
 | `speech_voices/` | dir | Extra voices for the spoken announcements: a Piper `.onnx` model and its `.onnx.json` config, side by side. Absent until you create it — the shipped voice lives with the program, not here. Note this is *not* `voice/`, which is the voice keyer. |

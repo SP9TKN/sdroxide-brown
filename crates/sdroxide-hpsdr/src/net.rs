@@ -344,6 +344,55 @@ impl RxStats {
     }
 }
 
+/// The local UDP socket RX I/Q arrives on, with the largest receive buffer the
+/// system will give it.
+///
+/// **The default is sized for control traffic, not for an IQ stream.** Linux
+/// hands out about 212 KB and Windows as little as 64 KB; at 384 ksample/s a
+/// second of interleaved stereo is 1.5 MB, so the buffer holds a tenth of a
+/// second on Linux and forty milliseconds on Windows. Any stall longer than
+/// that — a repaint, a scan, a page fault, a resume from idle — is a burst of
+/// datagrams the kernel throws away before the loop can read them, and the
+/// radio goes on sending, so the gap is silent and permanent. Reported by
+/// DK8JV as a handful of datagrams lost "almost precisely every two seconds",
+/// which is exactly how a periodic stall shows up against a two-second
+/// statistics window (issue #388).
+///
+/// Asked for four megabytes and **the granted size is logged**, because that is
+/// the number that decides how long a stall can last: on Linux the kernel
+/// doubles the request and then caps it at `net.core.rmem_max`, which is 212 KB
+/// on a stock kernel and cannot be raised from inside a process. A log line
+/// that says `recv buffer 425984 bytes` is the operator's evidence that the
+/// limit is theirs to raise.
+fn receive_socket() -> std::io::Result<UdpSocket> {
+    const WANT: usize = 4 * 1024 * 1024;
+    // Best effort at every step: a system that refuses the size still streams,
+    // it just streams with the buffer it gave us.
+    let socket = match socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::debug!("HPSDR: socket2 unavailable ({e}); using a plain UDP socket");
+            return UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0));
+        }
+    };
+    if let Err(e) = socket.set_recv_buffer_size(WANT) {
+        tracing::debug!("HPSDR: asking for a {WANT}-byte receive buffer failed: {e}");
+    }
+    socket.bind(&std::net::SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into())?;
+    match socket.recv_buffer_size() {
+        Ok(got) => tracing::info!(
+            "HPSDR: UDP receive buffer {got} bytes (~{:.0} ms of a 384 ksps stereo stream)",
+            got as f64 / 1_536_000.0 * 1000.0
+        ),
+        Err(e) => tracing::debug!("HPSDR: could not read back the receive buffer size: {e}"),
+    }
+    Ok(socket.into())
+}
+
 /// Follows a radio→host datagram sequence counter and reports how many
 /// datagrams went missing. UDP loss on a busy 100 Mbit link is the usual cause
 /// of a stream that runs at the right rate but sounds torn up, and nothing else
@@ -433,6 +482,11 @@ pub(crate) enum Ctrl {
         /// keying at a different time, and one of them being on the air says
         /// nothing about whether the other's ring is being drained.
         rx_paused: Arc<AtomicBool>,
+        /// Diversity (Protocol 2, DDC 0 only): the ring the second aerial's
+        /// samples go into. `Some` is also the request itself — the network
+        /// thread asks the board for a synced DDC pair when it is there, and
+        /// splits DDC 0's interleaved datagrams between the two rings.
+        aux_ring: Option<Producer<f32>>,
     },
     /// A DDC stream going away (its radio tab closed, or its source is being
     /// rebuilt).
@@ -859,7 +913,7 @@ impl HpsdrBoard {
             }
         }
 
-        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        let socket = receive_socket()?;
         socket.set_read_timeout(Some(Duration::from_millis(2)))?;
         tracing::debug!(
             "HPSDR: bound local UDP socket {}",
@@ -1025,6 +1079,24 @@ impl HpsdrBoard {
     /// receiver — and for a DDC that already has a live stream: two engines
     /// draining one ring would each get half the samples.
     pub fn rx(&self, ddc: u8) -> Result<HpsdrRx, HpsdrError> {
+        self.rx_with(ddc, false)
+    }
+
+    /// [`Self::rx`], optionally as a **Diversity** stream: DDC 0 on ADC0 and
+    /// the second aerial on ADC1, delivered as a synced pair and read back
+    /// through [`HpsdrRx::rx_read_aux`]. Protocol 2 only, and only on DDC 0:
+    /// the board folds DDC 1 into DDC 0's stream, so DDC 1 is reserved for as
+    /// long as this stream lives and cannot be a radio of its own.
+    pub fn rx_with(&self, ddc: u8, diversity: bool) -> Result<HpsdrRx, HpsdrError> {
+        if diversity && (self.inner.protocol != 2 || ddc != 0) {
+            return Err(HpsdrError::Msg(format!(
+                "Diversity needs a Protocol 2 board and DDC 1 (this is {} on Protocol {}, \
+                 DDC {})",
+                self.inner.board,
+                self.inner.protocol,
+                ddc + 1
+            )));
+        }
         if ddc >= self.ddc_count() {
             return Err(HpsdrError::Msg(format!(
                 "DDC {} does not exist: {} (Protocol {}) has {} receiver(s) here",
@@ -1042,11 +1114,26 @@ impl HpsdrBoard {
                     ddc + 1
                 )));
             }
+            // Diversity takes DDC 2 with it: it is the second aerial.
+            if diversity && !attached.insert(1) {
+                attached.remove(&ddc);
+                return Err(HpsdrError::Msg(
+                    "Diversity needs DDC 2 for the second aerial, and DDC 2 is already running \
+                     as another radio"
+                        .to_string(),
+                ));
+            }
         }
         // RX ring ~0.5 s at the RX rate.
         let rx_cap =
             ((self.inner.sample_rate_hz * 2.0 * 0.5) as usize).next_power_of_two().max(1 << 16);
         let (ring_prod, ring_cons) = RingBuffer::<f32>::new(rx_cap);
+        let (aux_prod, aux_cons) = if diversity {
+            let (p, c) = RingBuffer::<f32>::new(rx_cap);
+            (Some(p), Some(c))
+        } else {
+            (None, None)
+        };
         // The liveness clock starts at "data seen now": a stream attached to a
         // long-running connection must age from its attach, not from the
         // connection's epoch, or it would count as silent before its first
@@ -1062,11 +1149,13 @@ impl HpsdrBoard {
             ring: ring_prod,
             last_rx_ms: last_rx_ms.clone(),
             rx_paused: Arc::clone(&rx_paused),
+            aux_ring: aux_prod,
         });
         Ok(HpsdrRx {
             dev: Arc::clone(&self.inner),
             ddc,
             ring: ring_cons,
+            aux_ring: aux_cons,
             tx,
             last_rx_ms,
             rx_paused,
@@ -1081,6 +1170,10 @@ pub struct HpsdrRx {
     dev: Arc<DevInner>,
     ddc: u8,
     ring: Consumer<f32>,
+    /// Diversity: the second aerial's samples, paired instant for instant with
+    /// [`Self::ring`] because the network thread fills both from the same
+    /// datagram or neither. `None` on an ordinary stream.
+    aux_ring: Option<Consumer<f32>>,
     /// TX I/Q into the network thread — DDC 0 only.
     tx: Option<Producer<f32>>,
     /// This stream's liveness clock (ms since the connection opened at the
@@ -1101,7 +1194,13 @@ impl std::fmt::Debug for HpsdrRx {
 
 impl Drop for HpsdrRx {
     fn drop(&mut self) {
-        self.dev.attached.lock().expect("attached lock").remove(&self.ddc);
+        {
+            let mut attached = self.dev.attached.lock().expect("attached lock");
+            attached.remove(&self.ddc);
+            if self.aux_ring.is_some() {
+                attached.remove(&1); // the second aerial's DDC, reserved in `rx_with`
+            }
+        }
         // Hand the TX feed back so a rebuilt DDC-0 stream (Settings → Apply)
         // can claim it again on the same connection.
         if let Some(tx) = self.tx.take() {
@@ -1371,6 +1470,38 @@ impl HpsdrRx {
     /// replay a stale backlog after `tx_end`.
     pub fn discard_pending_rx(&mut self) {
         while self.ring.pop().is_ok() {}
+        if let Some(aux) = self.aux_ring.as_mut() {
+            while aux.pop().is_ok() {}
+        }
+    }
+
+    /// Whether this stream carries a second aerial (Diversity).
+    pub fn has_aux(&self) -> bool {
+        self.aux_ring.is_some()
+    }
+
+    /// Drain both aerials at once: `main` and `aux` get the same number of
+    /// interleaved I,Q floats, instant for instant. Reading them through two
+    /// separate calls could hand out different counts when a datagram lands in
+    /// between, and a canceller fed a pair that is off by even one sample fits
+    /// a delay that is not there — so the count is taken as the smaller of
+    /// what both rings hold, and the same number is popped from each. Always
+    /// even; 0 on a stream without Diversity.
+    pub fn rx_read_pair(&mut self, main: &mut [f32], aux: &mut [f32]) -> usize {
+        let Some(aux_ring) = self.aux_ring.as_mut() else { return 0 };
+        let take = self.ring.slots().min(aux_ring.slots()).min(main.len()).min(aux.len()) & !1;
+        for k in 0..take {
+            match (self.ring.pop(), aux_ring.pop()) {
+                (Ok(m), Ok(a)) => {
+                    main[k] = m;
+                    aux[k] = a;
+                }
+                // Cannot happen: `take` was bounded by both rings and only
+                // this end pops. Stop on the instant boundary all the same.
+                _ => return k & !1,
+            }
+        }
+        take
     }
 
     /// Tell the network thread that the engine has stopped reading this stream
@@ -1734,5 +1865,28 @@ mod hl2_swr_regression_tests {
     fn no_forward_drive_has_no_meaningful_swr() {
         assert_eq!(hl2_swr_from_raw(0, 0), None);
         assert_eq!(hl2_swr_from_raw(6, 0), None);
+    }
+
+    /// The receive buffer is the one number that decides how long a stall the radio
+    /// can survive, and it is the OS's decision, not ours.
+    ///
+    /// Asserted as a comparison rather than against a size: the kernel doubles the
+    /// request and then caps it at `net.core.rmem_max`, which differs per machine,
+    /// so an absolute floor would be a test of the machine rather than of this
+    /// code. What is ours to get right is that asking for a larger buffer never
+    /// yields a smaller one than a plain bind, and that the socket still binds.
+    #[test]
+    fn the_receive_socket_asks_for_more_room_than_a_plain_bind() {
+        let plain = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let plain_size = socket2::SockRef::from(&plain).recv_buffer_size().unwrap();
+        drop(plain);
+
+        let socket = super::receive_socket().expect("a local UDP socket");
+        assert!(socket.local_addr().is_ok(), "the socket is bound");
+        let size = socket2::SockRef::from(&socket).recv_buffer_size().unwrap();
+        assert!(
+            size >= plain_size,
+            "the receive buffer ({size}) is smaller than a plain bind's ({plain_size})"
+        );
     }
 }

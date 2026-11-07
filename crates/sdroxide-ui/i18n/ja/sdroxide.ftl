@@ -818,7 +818,7 @@ settings-servers-t-127-0-0-1-reaches-2 = 127.0.0.1 はこのマシン上のク�
 settings-servers-t-12060-port-n1mm-s-documentation = 12060 は、N1MM のドキュメントが推奨するポートです
 settings-servers-station-name = ステーション名
 settings-servers-what-n1mm-calls-stationname-name = N1MM が StationName と呼ぶもの：パケットを送ったコンピューターの名前です。ロガーは、どの運用席かを区別するためにこれを表示します。
-settings-servers-cw-panel-s-copy-plain = CW パネルの受信文字を、確定するたびに 1 件の UDP データグラムずつ平文で送信します。ステーションのコントローラー、ロガーの CW ウィンドウ、スクリプト向けです。独自のプロトコルはなく、受信側は届いたものを追記するだけです（nc -ul 9999 などで試せます）。確定したテキストのみを送り、デコーダーがまだ書き直している末尾は送りません。無線機ごとに独自のスイッチがあります。
+settings-servers-cw-panel-s-copy-plain = CW パネルの受信文字を、確定するたびに 1 件の UDP データグラムずつ平文で送信します。ステーションのコントローラー、ロガーの CW ウィンドウ、スクリプト向けです。独自のプロトコルはなく、受信側は届いたものを追記するだけです（nc -ul 9998 などで試せます）。確定したテキストのみを送り、デコーダーがまだ書き直している末尾は送りません。無線機ごとに独自のスイッチがあります。
 settings-servers-apply = {" "}適用{" "}
 settings-servers-persist-re-open-broadcast-sockets = 保存して（再）オープン、ブロードキャストソケット
 settings-servers-hamlib-rigctld-server = Hamlib rigctld サーバー
@@ -2735,10 +2735,6 @@ setup-fox-signals = Fox の信号
 setup-once = {" "}同時に
 setup-simultaneous-transmissions-spaced-60-hz = 同時送信で、60 Hz 間隔です。送信機の電力を分け合うため、信号が増えると、それぞれが弱くなります。
 setup-tx-audio = 送信音声
-
-    This level belongs to this mode alone. A mode you have never set starts from the FM figure, and the sideband modes start from their own — so a deviation set for 1200 baud never lands on FT8.
-
-    This level belongs to this mode alone: FT8, RTTY, PSK and MCW each keep their own, because they do not load a modulator the same way. The same rail is on the transmit strip, where you can reach it while you are transmitting.
 setup-deviation-fm = 偏移（FM）
 setup-drive-ssb = 駆動（SSB）
 setup-grid = グリッド
@@ -2822,8 +2818,6 @@ sstv-auto = 自動
 sstv-signal = 信号
 sstv-station-sending-mode-sdroxide-does = 局が sdroxide にないモードで送信しています。信号と同調は問題ありません。このモードのデコーダーがないだけです。あなた側で直すものはありません。
 sstv-listening = 聞いています…
-sstv-restart-rx = 受信を再開
-sstv-abandon-picture-being-received-listen = 受信中の画像を中止し、次のヘッダーを待ちます。誤ったモードでデコードを始めた送信用です。そうでなければ、受信機はそのモードが終わるまで拘束されたままです。
 sstv-callsign-last-station-sent-fsk = 最後の局が画像の後に FSK ID として送ったコールサインです。
 sstv-tx-slant = 送信のスラント
 sstv-transmit-clock-trim-ppm-remove = 相手側のデコーダーのスラントを取り除くための送信クロックのトリム（ppm）
@@ -3208,7 +3202,7 @@ wefax-finished-charts-collect-here = 完了したチャートはここに集ま�
 wefax-delete-chart = このチャートを削除
 wefax-loading = 読み込み中…
 wefax-stations = 局
-wefax-broadcast-radiofax-schedules-picking-one = 放送のラジオファクスのスケジュール。1 つ選ぶとダイヤルが同調します
+wefax-broadcast-radiofax-schedules-picking-one = 放送のラジオファクスのスケジュール。1 つ選ぶとダイヤルが同調し、回線速度も設定されます
 wefax-frequencies-are-published-carrier-dial = 周波数は公表されたキャリアです。ダイヤルはその 1.9 kHz 下になります。これは自動で行われます。スケジュールは変わり、局は停止するため、これは探し始める場所として扱ってください。時刻表ではありません。
 wefax-delete-chart-store = このチャートをストアから削除
 wefax-newer = ◀ 新しい
@@ -3491,7 +3485,6 @@ qo100-write-converter-lnb-offset-puts = クリックした場所のビーコン�
 qo100-write-converter-lnb-offset-puts-2 = トラッカーの推定値を 10489.750 MHz に置くコンバーター/LNB のオフセットを書き込み、受信機を開き直します。設定 ▸ 無線機 ▸ 適用で起きるのと同じ短い中断です
 qo100-waiting-second-crc-valid-frame = これを書き込むことを提案する前に、CRC が正しい 2 つ目のフレームを待っています。1 回のロックだけでは、偶然の一致かもしれないためです
 qo100-write-corrected-converter-lnb-offset = 補正されたコンバーター/LNB のオフセットを書き込み、受信機を開き直します。設定 ▸ 無線機 ▸ 適用で起きるのと同じ短い中断です
-qo100-decoder-runs-receiving-station-readout = デコーダーは受信しているステーションで動作します。その表示はリモートのクライアントには送られません
 qo100-starting = 開始中…
 qo100-searching-first-window-fills-after = 検索中 — 最初の窓は約 24 秒後に埋まり、その後繰り返します
 
@@ -4006,7 +3999,7 @@ navtex-character-phase-locked-signal-being = 文字の位相がロックされ�
 navtex-characters-whose-first-copy-was = 最初の受信が壊れていて、5 スロット後の繰り返しから取られた文字と、両方が不良だった文字です。NAVTEX の文字は 2 回送られます。それがその誤り訂正のすべてです。
 navtex-swap-mark-space-tones-signal = 反対の側波帯で受信された信号のために、マークとスペースのトーンを入れ替えます。オフは、チャンネル周波数の上側波帯です。これは、このサービスについて公開されているすべての同調の手順が示すものです。
 navtex-starting-navtex-receiver = NAVTEX 受信機を開始中…
-navtex-nothing-yet-station-transmits-ten = まだ何もありません。局は 4 時間ごとに 10 分間送信します
+navtex-nothing-yet-station-transmits-ten = まだ何もありません。局は決められた時間帯に送信し、一部は警報があるときに随時送信します
 navtex-cut-short = 途中で打ち切られた
 navtex-message = メッセージ
 navtex-time-day-stated-message-utc = メッセージ内に記載された時刻（UTC）。表示のみです
@@ -4593,7 +4586,6 @@ macros-most = { $value } が上限です
 
 ## navtex: messages with values (src/app/panels/navtex.rs)
 
-navtex-repaired-lost = 修復 { $repaired } · 失われた { $lost }
 navtex-characters-lost = { $lost } 文字が失われました
 
 ## packet: messages with values (src/app/panels/packet.rs)
@@ -5344,17 +5336,6 @@ navtex-hunting-hint =
 
 navtex-sensitivity-hint =
     感度 — デコーダーが信号にどれだけ捉えやすく、保持しやすいか。
-navtex-loss-limit-hint =
-    同期が外れるまでに、どちらのコピーも読めないスロットが連続する回数。
-navtex-disagree-limit-hint =
-    同期が外れるまでに、2つのコピーが両方解析できたが食い違ったスロットが連続する回数。
-
-    自動は基準しきい値（0）を使います。これが出荷時の動作です。
-
-    + はより弱い、ノイズの多い信号も受け入れます。− は同期を宣言する前によりきれいな信号を待ち、ノイズが文字として読まれるのを防ぎます。
-
-    音量ではありません。NAVTEXはFSKなので、濃淡はトーンで決まり、信号の強さでは決まりません。
-
 navtex-auto-hint = 基準しきい値（0）に戻します。有効な間は強調表示されます。
 
 navtex-tune-dial-usb-below-channel = ここにダイヤルを合わせます（USB、チャンネルより1.710 kHz下）。
@@ -5735,26 +5716,9 @@ wefax-centre = 中心
 
 wefax-centre-hint = ダイヤルを { $sign }{ $off } Hz ずらして、副搬送波を再び1900 Hzに合わせます。受信機が { $off } Hz ずれており、これが天気図が白紙になる原因です。
 
-wefax-sensitivity-hint =
-    感度 — デコーダーが天気図をどれだけ開始しやすく、保持しやすいか。
-
-    自動は天気図自身の位相信号から測ったしきい値を使います。これが基準の0です。
-
-    + はより弱い、薄い、ノイズの多い天気図も受け入れます。− は開始前にきれいな信号を待ちます。
-
-    音量でもコントラストでもありません。ファクスは周波数変調なので、濃淡は1500 / 2300 Hzのトーンで決まり、信号の強さでは決まりません。
-
-wefax-auto-hint = 基準しきい値（0）に戻し、デコーダー自身の測定に任せます。有効な間は強調表示されます。
-
 wefax-auto-start-hint = 300 Hz（IOC 576）または675 Hzのスタートトーンを検出したとき、あるいはトーンがフェージングやキャリアで失われた場合は位相信号が数秒届いたときに天気図を開始します。次の送信が来たら、ストップトーンの有無にかかわらず、進行中のものを終了して新しいものの位相合わせを行います。チャンネル上のキャリアだけでは何も開始しません。
 
 wefax-fit = フィット
-
-wefax-rotate-180 = 180°回転
-
-wefax-rotate-hint = 画面上の天気図を180°回転します。上下逆に届いた画像用です。表示中の画像を回すので、回転を残すには後で保存してください。
-
-wefax-rotate-unavailable-hint = 画面上の天気図を180°回転します。天気図が完成してから使えます。受信中の画像を回すと乱れてしまいます。
 
 wefax-save-chart-hint = 画面上の天気図を、届いた分までこのコンピューターに保存します
 
@@ -7878,11 +7842,7 @@ sstv-keep-dial-off-hint = オフ：SSTVを選ぶと、SSTV周波数から3 kHz�
 
 sstv-clear-rx = 受信をクリア
 
-sstv-clear-rx-hint = LIVEビューに現在表示されている画像をクリアします。デコーダは動作し続けます。受信途中の画像を破棄して次のヘッダーを待つには、受信を再開を使ってください。
-
-sstv-sensitivity-hint = SSTVデコーダに入力する信号レベルを調整します。0 = 現在の自動レベル（Auto）。負の値は減衰、正の値は増幅です。Autoをクリックすると自動レベルに戻ります。
-
-sstv-auto-level-hint = 自動レベル（基準0）に戻し、手動調整を無効にします。有効な間は強調表示されます。
+sstv-clear-rx-hint = 画像を破棄します。完成した画像も描画途中の画像も同様で、次のヘッダーを待ちます。
 
 sstv-audio-present-no-header = 音声あり · SSTVヘッダーはまだなし
 
@@ -8867,7 +8827,6 @@ sessionqso-include-cw = CW を含める
 
 decodes-live-log = ライブログ
 
-decodes-setup = ⚙ 設定
 
 schedule-colour-all = 色
 
@@ -8915,7 +8874,6 @@ tx-bands-notice-new = すべてのバンドで送信はオフです。この無�
 
 tx-bands-notice-carried = 送信バンドは以前のバージョンから引き継がれました。一度確認して確定するまで、送信はブロックされたままです。無線機に危険が及ぶため、すべての項目を慎重に確認してください。
 
-tx-bands-ptt-off = このバンドでは送信がオフ、または送信バンドが未確認です(設定 → 無線機 → 送信バンド)。
 
 adsbmap-surface-asphalt = アスファルト
 
@@ -8981,3 +8939,305 @@ schedule-col-site = 送信所
 schedule-col-local = 現地
 
 tx-bands-off = { $band } では送信がオフです。このバンドは設定で許可されていないため、あなたの送信機はこのバンドでの送信に対応していません。(1セッションにつき最大 { $max } 回表示されます。)
+
+tx-off-band = 送信禁止 — { $freq } MHz（{ $band }）は確認済みの送信バンドではありません。設定 → 無線機 → 送信バンドでチェックして確認してください。
+
+tx-off-unconfirmed = 送信禁止 — この無線機の送信バンドはまだ確認されていません。設定 → 無線機 → 送信バンドで確認してください。
+
+aircraft-hover-lookup-retry = 応答なし。{ $s } 秒後に再試行します
+
+adsbmap-airport-navaids-head = 場内の無線航行援助
+
+adsbmap-airport-no-freq = この空港の周波数は公開されていません
+
+topbar-preset-right-click = 右クリックでこのプリセットを変更
+
+topbar-preset-edit = プリセットを編集
+
+topbar-preset-label = ラベル
+
+topbar-preset-label-hint = チップに表示される文字。最大8文字。
+
+topbar-preset-lo = 下限
+
+topbar-preset-hi = 上限
+
+topbar-preset-use-current = 現在値を使用
+
+topbar-preset-use-current-hint = 受信機の現在のフィルターの端を取り込む
+
+topbar-preset-save = 保存
+
+topbar-preset-reset = リセット
+
+topbar-preset-reset-hint = このモードの組み込みプリセットに戻す
+
+topbar-preset-cancel = キャンセル
+wefax-schedule = スケジュール
+wefax-schedule-hint = { $station } が公開しているスケジュール（図と UTC 時刻）をブラウザーで開きます。
+
+tx-bands-check-again = 再確認
+
+tx-bands-check-again-hint = 確認を取り消してリストを見直します。バンドを変更すると自動的にそうなります。
+
+settings-radio-hpsdr-diversity = ADC 2 の第2アンテナ（ダイバーシティ）
+
+settings-radio-hpsdr-diversity-hint = ボードの2つの ADC を同期したペアとして送ります。第1アンテナは ADC 1、第2アンテナは ADC 2 です。Cancel は局所的なノイズ源を打ち消し、Combine はフェージングを補います。Diversity に対応した Protocol 2 ボード（例: v0.7.0 以降の TRX-DUO）と DDC 1 が必要です。DDC 2 は第2アンテナになり、独立した無線機にはできません。Apply で反映されます。
+topbar-bw-hint-title = フィルターの調整と記憶
+
+topbar-bw-hint-body = クリックでフィルター設定を開きます。プリセットを右クリックすると変更でき、M+ をクリックすると現在の通過帯域を自分のメモリーに保存します。
+
+topbar-preset-memory-hint = 空のメモリー：クリックで現在の通過帯域を保存、右クリックで数値を入力
+
+settings-dyndns = ダイナミックDNS
+
+settings-dyndns-hint = プロバイダーの更新アドレス（トークン込み）。空のままなら無効です。何も送信されず、プログラムはそのままです。このアドレスは秘密で、ログには残しません。
+
+settings-dyndns-address = アドレス
+
+settings-dyndns-every = 間隔
+
+settings-dyndns-last = 最終更新 { $when }: { $answer }
+
+settings-dyndns-off = 無効 — アドレス未設定、何も送信しません。
+
+settings-dyndns-waiting = 最初の応答を待っています…
+
+settings-dyndns-token-note = アドレスにはトークンが含まれます。net.json に平文で保存され、この局に接続したすべての画面に送られます。ログには決して書きません。
+
+publicsdr-mine = マイ
+
+publicsdr-mine-hint = スターを付けた受信機のみ
+
+publicsdr-mine-empty = まだ何も登録されていません — 行の☆でその受信機をここに残せます。
+
+publicsdr-star-receiver = この受信機をマイに保存
+
+publicsdr-unstar-receiver = この受信機をマイから外す
+
+
+sstv-sync-pulses = 同期パルス
+
+sstv-sync-pulses-hint = VISヘッダーのない画像を描く前に受信機が要求する同期パルス数。多いほど雑音の多いバンドで安定し、少ないほど進行中の送信を早く捉えます。ロックは常に最新のパルスから始まるため、画像が失われることはありません。
+
+sstv-not-saved-not-a-picture = 最後の画像は保存されていません：画像ではなく雑音でした。
+
+sstv-not-saved-no-picture = 最後の画像は保存されていません：信号に画像が含まれていませんでした。
+
+sstv-save-all = すべて保存
+
+sstv-save-all-hint = 受信機が雑音とみなすものも含め、完成したすべての画像を保存します。既定ではオフ：フィルタは静かなバンドの雑音をギャラリーに入れず、これはかろうじて届いた画像のための戻り道です。
+
+settings-controls-cw-keeps-the-fine-grid = CW ではこの設定にかかわらず 10 Hz の刻みでクリックします。CW の信号は、音声向けの刻みでは捉えられないほど狭いためです。
+
+settings-servers-decoded-cw-udp = UDPでCWデコード文を送信
+
+settings-servers-decoded-cw-udp-host-hint = 127.0.0.1 はこのマシン上のプログラムに届きます。LAN のアドレスやこのサブネットのブロードキャストアドレスなら他のマシンに届きます。
+
+settings-servers-decoded-cw-udp-port-hint = 既定値は 9998
+
+windows-clear = クリア
+
+windows-clear-sure = 本当に?
+
+windows-clear-hint = すべてのメモリーチャンネルを削除します。2 回クリックしてください。フォルダーは残ります。
+
+navtex-copies = 良好 { $direct } · 修復 { $repaired } · 消失 { $lost }
+
+aircraft-label-selected-altitude = 設定高度
+
+aircraft-label-selected-heading = 設定方位
+
+aircraft-label-qnh = QNH
+
+aircraft-label-airspeed = 対気速度
+
+aircraft-label-heading = 機首方位
+
+aircraft-label-autopilot = オートパイロット
+
+aircraft-label-adsb-version = ADS-Bバージョン
+
+aircraft-label-accuracy = 精度
+
+aircraft-autopilot-off = 作動中のモードなし
+aircraft-track-kml = 航跡を保存 (KML)
+
+aircraft-track-kml-hover = 局が保存したこの機体の位置を、時刻と高度付きの Google Earth 用 KML 航跡として保存します。長い無信号で線は途切れます。
+
+aircraft-track-kml-saved = { $name } を保存しました。
+
+topbar-changed-cw-peak = CWピーク
+
+topbar-caption-cw-peak = CWピーク
+
+topbar-apf-width = 幅
+
+topbar-apf-gain = 持ち上げ
+
+topbar-apf-off-hover = CWピークフィルター（APF）— CWピッチの信号をノイズや近接局より持ち上げます。クリックで開きます
+
+topbar-apf-on-hover = CWピークフィルター：幅 { $width } Hz、ピッチを { $gain } dB 持ち上げ。クリックで設定
+
+topbar-apf-hint = CWピッチを中心にし、ピッチに追従します。AGCの前段。デコーダーは届いたままの信号を受け取ります。
+
+topbar-apf-rig-audio-hover = CWピークフィルター — この無線機では使えません。聞こえているのは無線機自身の音声で、フィルターはここで復調した音声に働きます
+
+sondemap-no-sonde-yet = ラジオゾンデはまだ受信されていません
+
+aircraft-mode-sonde-hover = ラジオゾンデ（RS41、400〜406 MHz）— 気象観測気球と飛行経路
+
+sonde-decoding = デコード中
+
+sonde-decoding-off = デコーダー停止
+
+sonde-count = ゾンデ: { $n }
+
+sonde-frames = フレーム: { $n }
+
+sonde-channel = チャンネル
+
+sonde-channel-hover = 受信するゾンデの周波数（400〜406 MHz）。チャンネルがウィンドウ内に入るよう、無線機もその周波数に合わせます。
+
+sonde-off-note = ラジオゾンデのデコーダーは停止中です。SONDE を押すと開始します。
+
+sonde-col-serial = ゾンデ
+
+sonde-col-alt = 高度
+
+sonde-col-climb = 上昇率
+
+sonde-col-speed = 速度
+
+sonde-col-battery = 電池
+
+sonde-col-heard = 受信
+
+sonde-scan = スキャン
+
+sonde-scan-hover = 1 つのチャンネルを聞く代わりに、サンプリングウィンドウ全体からゾンデを探し、最大 4 つを同時にデコードします。ウィンドウがそれらを含む必要があります。チャンネル欄で無線機の中心を合わせます。
+settings-audio-radio-out-level = TXミキサーレベル
+
+settings-audio-radio-out-level-hint = ラジオの音声出力デバイスのALSA再生レベル。VOXをトリガーするためUSBリグ（SS9900v）では上げてください。Linuxのみ。
+
+settings-audio-radio-in-level = RXミキサーレベル
+
+settings-audio-radio-in-level-hint = ラジオの音声入力デバイスのALSAキャプチャレベル。Linuxのみ。
+sonde-online = オンライン（SondeHub）
+
+sonde-online-hover = 他の局が受信したゾンデも SondeHub の公開リストから表示します。読み取りのみ：0.1° に丸めたロケーターと半径 400 km を送信し、何もアップロードしません。オンにするまでオフです。
+
+sonde-online-count = オンライン { $n } 件
+
+sonde-online-no-grid = オンラインのゾンデを表示するには、デジタルモード設定でロケーターを設定してください。
+
+sonde-online-failed = SondeHub から応答がありません。
+sonde-export = 飛行をエクスポート
+
+sonde-export-kml-hover = このゾンデの飛行を KML トラック（Google Earth）として保存：時刻、経度、緯度、高度（メートル）
+
+sonde-export-csv-hover = このゾンデの飛行を表計算用の CSV として保存：時刻、緯度、経度、高度（メートル）
+
+sonde-export-none = このゾンデの位置はまだ保存されていません。
+
+sonde-col-temp = æ°—æ¸©
+
+sonde-col-humidity = æ¹¿åº¦
+
+sonde-col-pressure = æ°—åœ§
+
+settings-net-broadcast-import-needs-station = インポートするには局に接続してください。
+
+
+sonde-online-why-signin = ステーションが先にサインインを求めています。
+
+sonde-online-why-busy = ステーションは許される上限の頻度で SondeHub に問い合わせています。1 分後にもう一度お試しください。
+
+sonde-online-why-upstream = ステーションは SondeHub に接続できませんでした。
+
+sonde-online-why-unreadable = 応答がゾンデの一覧ではありませんでした。
+
+sonde-online-why-no-station = 問い合わせ先のステーションがなく、このページから直接 SondeHub には接続できません。
+
+sonde-online-why-http = 応答: HTTP { $n }。
+settings-general-band-plan = バンドプラン
+
+settings-general-band-plan-built-in = 内蔵IARU
+
+settings-general-band-plan-germany-nrw = ドイツ（NRW、SWL）
+
+settings-general-band-plan-own = 局独自
+
+settings-general-band-plan-hint = 同梱のバンドプランを選択します。bandplan.json を置き換えますが、内蔵IARUテーブルが常に既定です。
+
+sonde-card-source = ソース
+
+sonde-card-source-radio = この無線機
+
+sonde-card-source-hub = SondeHub（他のステーションが受信）
+
+sonde-card-model = モデル
+
+sonde-card-maker = メーカー
+
+sonde-card-variant = バリエーション
+
+sonde-card-position = 位置
+
+sonde-card-from-you = 自局から
+
+sonde-card-heading = 進行方向
+
+sonde-card-satellites = 衛星数
+
+sonde-card-snr = 信号対雑音比
+
+sonde-card-station = 受信局
+
+sonde-card-station-position = 受信局の位置
+
+sonde-card-antenna = アンテナ
+
+sonde-card-software = ソフトウェア
+
+sonde-card-frames = 受信フレーム数
+
+sonde-card-open = { $site } で開く
+
+sonde-card-close = 閉じる
+
+aircraft-mode-vor-hover = ラジオが同調している VOR 局を読み取る：ラジアルとモールス識別
+
+vor-audio-front = この受信機は復調済みの音声を渡します。VOR の読み取りには生の I/Q ストリームが必要です。
+
+vor-outside-window = 同調したチャンネルは受信機が出す帯域の外にあります。受信機をそのチャンネルに合わせてください。
+
+vor-not-in-band = VOR 局（108.00～117.95 MHz）に同調するとラジアルを読み取れます。
+
+vor-locked = ロック
+
+vor-no-lock = ロックなし
+
+vor-no-lock-hover = 30 Hz の可変信号または 9960 Hz の基準信号がないか、弱すぎます。この帯域の ILS ローカライザーはロックしません。
+
+vor-ident-heard = 聞こえた識別: { $ident }
+
+vor-ident-waiting = 識別信号を待っています（約 10 秒ごとに送信）…
+
+vor-charted = 航空図: { $ident } — { $name }
+
+vor-var-depth = 30 Hz AM：搬送波の { $pct } %
+
+vor-ref-depth = 9960 Hz FM：搬送波の { $pct } %、偏移 ±{ $dev } Hz
+
+vor-caveat = ラジアルは局から見た受信機の方位で、局自身の磁北が基準です。航法には使えません。
+
+vor-nearby = あなたの局に近い VOR
+
+vor-no-grid = 最も近い VOR を表示するには、デジタルモード設定でロケーターを入力してください。
+
+vor-tune-hover = この VOR を AM で同調
+
+tx-bands-power-hint = Drive を最大にしたときのこのバンドの最大出力(W)。不明な場合は — のままにしてください。
+
+tx-bands-power-note = 任意。パワーメーターのない無線機は、この値を使って送信出力をSメーターにワットで表示します。未設定の場合は Drive の設定をパーセントで表示します。

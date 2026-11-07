@@ -23,6 +23,9 @@ mod session;
 mod session_cookie;
 mod signin;
 mod solar;
+mod sonde_online;
+mod broadcast_schedule;
+mod programs_state;
 mod watchlist;
 
 use std::net::SocketAddr;
@@ -283,6 +286,17 @@ pub(crate) struct Latest {
     /// every three minutes, so a client that attached without the table would
     /// show an empty sea for minutes in front of a working decoder.
     pub ais_status: Option<Box<sdroxide_types::AisStatus>>,
+    /// The VOR read-out. Replayed on connect: a beacon's lock and ident are a
+    /// standing condition, and a client that attached without them would show
+    /// the puce empty in front of a working lane for up to half a second, or
+    /// for ever when the lane only speaks on a change.
+    pub vor_status: Option<Box<sdroxide_types::VorStatus>>,
+    /// The QO-100 tracker, the HFDL log and the radiosonde tracks: standing
+    /// conditions like the VOR read-out, replayed on connect so a client that
+    /// attached late is not blank until the decoder next speaks.
+    pub qo100_status: Option<sdroxide_types::Qo100Status>,
+    pub hfdl_status: Option<sdroxide_types::HfdlStatus>,
+    pub sonde_status: Option<Box<sdroxide_types::SondeStatus>>,
     /// What the DRM decoder has made of the broadcast currently tuned. Replayed
     /// on connect for the same reason as `rds`: a station's label and the
     /// transmission's parameters are standing conditions, and a client that
@@ -317,6 +331,8 @@ pub(crate) struct Station {
     pub auth: Arc<auth::AuthGate>,
     /// The relay behind `/aircraft-info`, switched on or off for the life of the process.
     pub aircraft: Arc<aircraft::AircraftHub>,
+    /// The relay behind `/sonde-online`: SondeHub's list, asked once for all clients.
+    pub(crate) sonde: Arc<sonde_online::SondeRelay>,
     /// What the station remembers of each aircraft for a day, fed by every
     /// radio and served on `/aircraft-history`. Off unless the operator
     /// switched it on.
@@ -324,6 +340,8 @@ pub(crate) struct Station {
     /// The aircraft the operator asked to be told about, served on
     /// `/aircraft-watch`. The same from every screen that connects.
     pub watch: Arc<watchlist::WatchHub>,
+    /// `/programs-state`: the PROGRAMS window as the station keeps it.
+    pub programs: Arc<programs_state::ProgramsHub>,
     /// The one probe worker, kept here so a radio added later shares it rather
     /// than starting a second thread that would scan the same bus.
     probes: Arc<probe::ProbeHub>,
@@ -671,8 +689,10 @@ pub async fn serve(params: ServerParams) -> Result<(), ServerError> {
         solar: Arc::new(solar::SolarHub::default()),
         auth: Arc::new(auth::AuthGate::new(params.access)),
         aircraft: Arc::new(aircraft::AircraftHub::start(params.aircraft_online)),
+        sonde: Arc::new(sonde_online::SondeRelay::default()),
         history: Arc::new(history::HistoryHub::start()),
         watch: Arc::new(watchlist::WatchHub::start()),
+        programs: Arc::new(programs_state::ProgramsHub::start()),
         probes: Arc::new(probe::ProbeHub::start(params.probe)),
         add: params.add_radio,
         remove: params.remove_radio,
@@ -719,6 +739,7 @@ pub async fn serve(params: ServerParams) -> Result<(), ServerError> {
         .route("/ws/{id}", get(session::ws_route_for))
         .route("/radios", get(radios_route))
         .route("/solar-ws", get(solar::ws_route))
+        .route("/sonde-online", get(sonde_online::route))
         .route("/aircraft-info/{icao}", get(aircraft::info_route))
         .route("/aircraft-photo", axum::routing::delete(aircraft::photo_release))
         .route(
@@ -735,6 +756,12 @@ pub async fn serve(params: ServerParams) -> Result<(), ServerError> {
         .route("/aircraft-history/{icao}", get(history::one_route))
         .route("/aircraft-export", get(history::export_route))
         .route("/aircraft-watch", get(watchlist::get_route).post(watchlist::post_route))
+        .route("/programs-state", get(programs_state::get_route).post(programs_state::post_route))
+.route(
+    "/broadcast-schedule",
+    get(broadcast_schedule::get_route).post(broadcast_schedule::post_import_route)
+        .layer(axum::extract::DefaultBodyLimit::max(broadcast_schedule::MAX_BODY_BYTES)),
+)
         // Where a browser trades its password for a signed cookie, and gives
         // it back. Both are plain HTTP because a cookie is a response header
         // and the socket handshake's headers are spent before the sign-in
@@ -1177,6 +1204,11 @@ fn handle_event(shared: &Shared, ev: RadioEvent) {
                 latest.notice = n.clone();
                 Some(ServerMsg::Notice(n))
             }
+            // The provider's word about the station's own name, which the
+            // screen shows; the address it was sent to stays in the engine.
+            RadioEvent::DyndnsAnswer { at_unix, ok, text } => {
+                Some(ServerMsg::DyndnsAnswer { at_unix, ok, text })
+            }
             RadioEvent::Ft8Decodes(d) => Some(ServerMsg::Ft8Decodes(d)),
             RadioEvent::Ft8Status(s) => {
                 latest.digi = Some(s.clone());
@@ -1228,13 +1260,22 @@ fn handle_event(shared: &Shared, ev: RadioEvent) {
                 Some(ServerMsg::AisStatus(st))
             }
             RadioEvent::DabStatus(st) => Some(ServerMsg::DabStatus(st)),
-            // Native-only for now: every station this shipped for runs its
-            // own hardware locally, so there is no `ServerMsg` variant for
-            // this yet — see `RadioEvent::Qo100Status`'s own doc.
-            RadioEvent::Qo100Status(_) => None,
-            // Native-only for the same reason as QO-100 above — the live HFDL
-            // decode log is engine-internal, bridged nowhere yet.
-            RadioEvent::HfdlStatus(_) => None,
+            RadioEvent::Qo100Status(st) => {
+                latest.qo100_status = Some(st.clone());
+                Some(ServerMsg::Qo100Status(st))
+            }
+            RadioEvent::HfdlStatus(st) => {
+                latest.hfdl_status = Some(st.clone());
+                Some(ServerMsg::HfdlStatus(st))
+            }
+            RadioEvent::SondeStatus(st) => {
+                latest.sonde_status = Some(st.clone());
+                Some(ServerMsg::SondeStatus(st))
+            }
+            RadioEvent::VorStatus(st) => {
+                latest.vor_status = Some(st.clone());
+                Some(ServerMsg::VorStatus(st))
+            }
             RadioEvent::SstvLine { image_id, y, rgb } => {
                 Some(ServerMsg::SstvLine { image_id, y, rgb })
             }
@@ -1357,7 +1398,7 @@ fn handle_event(shared: &Shared, ev: RadioEvent) {
             // whichever screen, but only the station connects, so a remote
             // screen has no other way to learn whether they work.
             RadioEvent::PictureUpload(st) => Some(ServerMsg::PictureUpload(st)),
-            // Native-only, like `Qo100Status`: the ATS Mini's memory table is
+            // Native-only: the ATS Mini's memory table is
             // answered on the machine the radio is attached to and is not on
             // the wire.
             RadioEvent::AtsMiniMemories(_) => None,
@@ -1385,6 +1426,7 @@ fn handle_event(shared: &Shared, ev: RadioEvent) {
             // The speaker feed's level: the station's audio, so a remote screen
             // has no other way to draw a meter that follows it.
             RadioEvent::AudioLevel(l) => Some(ServerMsg::AudioLevel(l)),
+            RadioEvent::TxRefused(why, hz) => Some(ServerMsg::TxRefused(why, hz)),
             // Found where the sound reaches the speakers, so a remote client
             // finds its own from the audio it is sent.
             RadioEvent::HeardFrame(_) => None,

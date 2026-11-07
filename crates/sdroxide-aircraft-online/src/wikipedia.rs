@@ -5,7 +5,7 @@
 //! address itself: [`Article::new`] accepts only a two-letter language and a
 //! plain title, so the host is always `xx.wikipedia.org` and the path always
 //! the summary API's. The summary names a thumbnail; only an `https` address on
-//! `upload.wikimedia.org` is followed ([`image_url_ok`]), and what comes back
+//! `upload.wikimedia.org` or `thumb.wikimedia.org` is followed ([`image_url_ok`]), and what comes back
 //! must be a JPEG or a PNG of a bounded size ([`crate::image_ok`]).
 //!
 //! Nothing here is cached: the picture is held in memory for the open card and
@@ -26,14 +26,15 @@ pub struct Article {
 
 impl Article {
     /// `lang` is two lowercase letters; `title` is letters, digits and
-    /// `_ - ( ) , . ' ! : &` (so `Amsterdam_Airport_Schiphol`), not starting
+    /// `_ - ( ) , . ' ! : & " – — ’` (so `Amsterdam_Airport_Schiphol`; the dashes
+    /// and the quote are in real airport titles, e.g. `Hartsfield–Jackson_Atlanta_International_Airport`), not starting
     /// with a dot. Anything else is not an article this station looks up.
     pub fn new(lang: &str, title: &str) -> Option<Article> {
         let lang_ok = lang.len() == 2 && lang.bytes().all(|b| b.is_ascii_lowercase());
         let title_ok = !title.is_empty()
             && title.len() <= MAX_TITLE
             && !title.starts_with('.')
-            && title.chars().all(|c| c.is_alphanumeric() || "_-(),.'!:&".contains(c));
+            && title.chars().all(|c| c.is_alphanumeric() || "_-(),.'!:&\"–—’".contains(c));
         (lang_ok && title_ok).then(|| Article { lang: lang.to_string(), title: title.to_string() })
     }
 
@@ -81,11 +82,15 @@ fn escape(title: &str) -> String {
 }
 
 /// Whether an address is one Wikimedia hands out for a picture: `https`, no
-/// credentials, no port, and the one host `upload.wikimedia.org`.
+/// credentials, no port, and one of Wikimedia's two picture hosts:
+/// `upload.wikimedia.org` and `thumb.wikimedia.org` (the summary API now hands
+/// out its thumbnails from the latter).
 pub fn image_url_ok(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else { return false };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    host == "upload.wikimedia.org" && !url.contains(['\\', ' ']) && !rest.contains('@')
+    matches!(host, "upload.wikimedia.org" | "thumb.wikimedia.org")
+        && !url.contains(['\\', ' '])
+        && !rest.contains('@')
 }
 
 #[derive(Deserialize)]
@@ -112,6 +117,20 @@ mod tests {
     const SUMMARY: &str = r#"{"type":"standard","title":"Amsterdam Airport Schiphol",
         "thumbnail":{"source":"https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Schiphol.jpg/320px-Schiphol.jpg","width":320,"height":213},
         "originalimage":{"source":"https://upload.wikimedia.org/wikipedia/commons/a/a1/Schiphol.jpg"}}"#;
+
+    /// Real airport titles carry an en dash or a quotation mark (Atlanta's
+    /// `Hartsfield–Jackson…`, Ottawa's `Ottawa_Macdonald–Cartier…`); they are
+    /// escaped like any other byte and must not be refused.
+    #[test]
+    fn titles_with_a_dash_or_a_quote_are_articles() {
+        let a = Article::new("en", "Hartsfield–Jackson_Atlanta_International_Airport").unwrap();
+        assert_eq!(
+            a.summary_path(),
+            "/api/rest_v1/page/summary/Hartsfield%E2%80%93Jackson_Atlanta_International_Airport"
+        );
+        let q = Article::new("fr", "Aéroport_\"X\"").unwrap();
+        assert!(q.page_url().ends_with("A%C3%A9roport_%22X%22"), "{}", q.page_url());
+    }
 
     #[test]
     fn the_station_builds_the_address_from_a_language_and_a_title() {
@@ -155,7 +174,16 @@ mod tests {
     #[test]
     fn only_a_wikimedia_upload_address_over_https_is_followed() {
         assert!(image_url_ok("https://upload.wikimedia.org/wikipedia/commons/a.jpg"));
+        // The summary API's thumbnails now come from this host (checked live).
+        assert!(image_url_ok(
+            "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d9/A.jpg/330px-A.jpg?utm_source=en.wikipedia.org"
+        ));
         for bad in [
+            "http://thumb.wikimedia.org/a.jpg",
+            "https://thumb.wikimedia.org.evil.example/a.jpg",
+            "https://thumb.wikimedia.org:8443/a.jpg",
+            "https://thumb.wikimedia.org@evil.example/a.jpg",
+            "https://commons.wikimedia.org/a.jpg",
             "http://upload.wikimedia.org/a.jpg",
             "https://evil.example/a.jpg",
             "https://upload.wikimedia.org.evil.example/a.jpg",

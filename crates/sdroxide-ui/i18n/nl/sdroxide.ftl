@@ -816,7 +816,7 @@ settings-servers-t-127-0-0-1-reaches-2 = 127.0.0.1 bereikt clients op deze machi
 settings-servers-t-12060-port-n1mm-s-documentation = 12060 is de poort die de documentatie van N1MM aanbeveelt
 settings-servers-station-name = Stationsnaam
 settings-servers-what-n1mm-calls-stationname-name = Wat N1MM de StationName noemt: de naam van de computer die het pakket verstuurde. Loggers tonen die om de ene operatorpositie van de andere te onderscheiden.
-settings-servers-cw-panel-s-copy-plain = De kopie van het CW-paneel als platte tekst, één UDP-datagram per stuk zodra het vaststaat — voor een stationscontroller, het CW-venster van een logger of een script. Geen protocol: een luisteraar voegt gewoon toe wat binnenkomt (probeer nc -ul 9999). Alleen vaststaande tekst wordt verzonden, nooit de staart die de decoder nog herziet. Elke radio heeft zijn eigen schakelaar.
+settings-servers-cw-panel-s-copy-plain = De kopie van het CW-paneel als platte tekst, één UDP-datagram per stuk zodra het vaststaat — voor een stationscontroller, het CW-venster van een logger of een script. Geen protocol: een luisteraar voegt gewoon toe wat binnenkomt (probeer nc -ul 9998). Alleen vaststaande tekst wordt verzonden, nooit de staart die de decoder nog herziet. Elke radio heeft zijn eigen schakelaar.
 settings-servers-apply = {" "}TOEPASSEN{" "}
 settings-servers-persist-re-open-broadcast-sockets = Opslaan en de broadcastsockets (opnieuw) openen
 settings-servers-hamlib-rigctld-server = Hamlib rigctld-server
@@ -2754,10 +2754,6 @@ setup-fox-signals = Fox-signalen
 setup-once = {" "}tegelijk
 setup-simultaneous-transmissions-spaced-60-hz = Gelijktijdige zendingen, 60 Hz uit elkaar. Ze delen het vermogen van de zender, dus meer signalen betekent dat elk zwakker is.
 setup-tx-audio = TX-audio
-
-    Dit niveau hoort bij alleen deze modus. Een modus die je nooit hebt ingesteld begint bij de FM-waarde, en de zijbandmodi beginnen bij hun eigen — zodat een deviatie voor 1200 baud nooit op FT8 terechtkomt.
-
-    Dit niveau hoort bij alleen deze modus: FT8, RTTY, PSK en MCW houden elk hun eigen waarde, omdat ze een modulator niet op dezelfde manier belasten. Dezelfde rail staat op de zendstrook, waar je erbij kunt terwijl je zendt.
 setup-deviation-fm = deviatie, bij FM
 setup-drive-ssb = drive, bij SSB
 setup-grid = Locator
@@ -2841,8 +2837,6 @@ sstv-auto = Auto
 sstv-signal = Signaal
 sstv-station-sending-mode-sdroxide-does = Een station zendt in een modus die sdroxide niet heeft. Het signaal en de afstemming zijn in orde — er is gewoon geen decoder voor deze. Aan jouw kant hoeft niets te worden aangepast.
 sstv-listening = luisteren…
-sstv-restart-rx = RX herstarten
-sstv-abandon-picture-being-received-listen = Laat het beeld dat wordt ontvangen vallen en luister naar de volgende header. Voor een uitzending die in de verkeerde modus is gaan decoderen — de ontvanger zit anders vast totdat die modus afloopt.
 sstv-callsign-last-station-sent-fsk = De roepletters die het laatste station na zijn beeld als FSK-ID heeft verzonden.
 sstv-tx-slant = TX-scheefstand
 sstv-transmit-clock-trim-ppm-remove = Trimming van de zendklok (ppm) om scheefstand op de decoder aan de andere kant te verwijderen
@@ -3230,7 +3224,7 @@ wefax-finished-charts-collect-here = Voltooide kaarten verzamelen zich hier.
 wefax-delete-chart = Deze kaart verwijderen
 wefax-loading = laden…
 wefax-stations = STATIONS
-wefax-broadcast-radiofax-schedules-picking-one = Radiofax-uitzendschema's — een kiezen stemt de afstemknop af
+wefax-broadcast-radiofax-schedules-picking-one = Radiofax-uitzendschema's — een kiezen stemt de afstemknop af en zet de lijnsnelheid
 wefax-frequencies-are-published-carrier-dial = Frequenties zijn de gepubliceerde draaggolf; de afstemming gaat 1,9 kHz eronder, dat wordt voor je gedaan. Schema's veranderen en stations sluiten — zie dit als waar je kunt beginnen te zoeken, niet als dienstregeling.
 wefax-delete-chart-store = Deze kaart uit de opslag verwijderen
 wefax-newer = ◀ NIEUWER
@@ -3513,7 +3507,6 @@ qo100-write-converter-lnb-offset-puts = Schrijf de converter-/LNB-offset die het
 qo100-write-converter-lnb-offset-puts-2 = Schrijf de converter-/LNB-offset die de schatting van de tracker op 10489,750 MHz zet, en heropen de ontvanger — dezelfde korte onderbreking als Instellingen ▸ Radio ▸ Toepassen veroorzaakt
 qo100-waiting-second-crc-valid-frame = Wachten op een tweede frame met geldige CRC voordat dit wordt aangeboden — één vergrendeling alleen kan toeval zijn
 qo100-write-corrected-converter-lnb-offset = Schrijf de gecorrigeerde converter-/LNB-offset en heropen de ontvanger — een korte onderbreking, dezelfde als Instellingen ▸ Radio ▸ Toepassen veroorzaakt
-qo100-decoder-runs-receiving-station-readout = de decoder draait op het ontvangende station — de weergave wordt niet naar externe clients gestuurd
 qo100-starting = starten…
 qo100-searching-first-window-fills-after = zoeken — het eerste venster vult zich na ongeveer 24 s en herhaalt dan
 
@@ -4028,7 +4021,7 @@ navtex-character-phase-locked-signal-being = De tekenfase is vergrendeld — een
 navtex-characters-whose-first-copy-was = Tekens waarvan de eerste kopie beschadigd was en die uit de herhaling vijf slots later zijn genomen, en die waarbij beide slecht waren. Een NAVTEX-teken wordt twee keer verzonden; dat is de hele foutcorrectie.
 navtex-swap-mark-space-tones-signal = Wissel de mark- en spacetonen om, voor een signaal dat op de andere zijband is ontvangen. Uit is bovenzijband op de kanaalfrequentie, wat elke gepubliceerde afstemaanwijzing voor de dienst zegt.
 navtex-starting-navtex-receiver = de NAVTEX-ontvanger wordt gestart…
-navtex-nothing-yet-station-transmits-ten = nog niets — een station zendt elke vier uur tien minuten
+navtex-nothing-yet-station-transmits-ten = nog niets — stations zenden in vaste tijdvakken, en sommige wanneer ze een waarschuwing hebben
 navtex-cut-short = afgebroken
 navtex-message = BERICHT
 navtex-time-day-stated-message-utc = Tijdstip van de dag volgens het bericht (UTC): alleen ter weergave
@@ -4628,7 +4621,6 @@ macros-most = { $value } is het meest
 
 ## navtex: messages with values (src/app/panels/navtex.rs)
 
-navtex-repaired-lost = { $repaired } hersteld · { $lost } verloren
 navtex-characters-lost = { $lost } tekens verloren
 
 ## packet: messages with values (src/app/panels/packet.rs)
@@ -5402,12 +5394,6 @@ navtex-sensitivity-hint =
     Geen volume: NAVTEX is FSK, dus de grijstinten komen van de tonen, niet van de signaalsterkte.
 
 
-navtex-loss-limit-hint =
-    Aantal opeenvolgende slots zonder leesbaar teken voordat sync wordt losgelaten.
-    
-navtex-disagree-limit-hint =
-    Aantal opeenvolgende slots waar beide kopieën legaal maar verschillend zijn voordat sync wordt losgelaten.
-    
 navtex-auto-hint = Keert terug naar de referentiedrempels (0). Gemarkeerd zolang actief.
 
 navtex-tune-dial-usb-below-channel = Stem de dial hier af (USB, 1.710 kHz onder het kanaal).
@@ -5788,26 +5774,9 @@ wefax-centre = CENTREREN
 
 wefax-centre-hint = Verschuif de dial { $sign }{ $off } Hz zodat de subdraaggolf weer op 1900 Hz zit — de ontvanger zit { $off } Hz ernaast, waardoor de kaart een witte pagina wordt.
 
-wefax-sensitivity-hint =
-    Gevoeligheid — hoe snel de decoder een kaart start en vasthoudt.
-    
-    Auto gebruikt de drempels gemeten uit het eigen fasesignaal van de kaart, wat de referentie 0 is.
-    
-    + accepteert zwakkere, vagere of ruigere kaarten; − wacht op een schoon signaal voordat hij start.
-    
-    Geen volume en geen contrast: een fax is frequentiegemoduleerd, dus de grijstinten komen van de tonen van 1500 / 2300 Hz, niet van de signaalsterkte.
-
-wefax-auto-hint = Keert terug naar de referentiedrempels (0) en laat de eigen metingen van de decoder de leiding. Gemarkeerd zolang actief.
-
 wefax-auto-start-hint = Begin een kaart wanneer de starttoon van 300 Hz (IOC 576) of 675 Hz wordt gehoord, of, als de toon in een fade of onder een draaggolf verloren ging, wanneer enkele seconden van het fasesignaal binnenkomen — en beëindig de lopende kaart en fase de nieuwe wanneer de volgende uitzending aankomt, ongeacht of er eerst een stoptoon kwam. Een draaggolf op het kanaal start niets.
 
 wefax-fit = PASSEND
-
-wefax-rotate-180 = DRAAI 180°
-
-wefax-rotate-hint = Draai de kaart op het scherm 180° — voor een beeld dat ondersteboven is aangekomen. Draait het beeld dat je ziet; sla het daarna op om de draai te bewaren.
-
-wefax-rotate-unavailable-hint = Draai de kaart op het scherm 180°. Beschikbaar zodra de kaart compleet is — een beeld draaien dat nog binnenkomt zou het door elkaar halen.
 
 wefax-save-chart-hint = Sla de kaart op het scherm op deze computer op, voor zover die is aangekomen
 
@@ -7931,11 +7900,7 @@ sstv-keep-dial-off-hint = Uit: SSTV kiezen verplaatst de draaiknop naar de SSTV-
 
 sstv-clear-rx = RX wissen
 
-sstv-clear-rx-hint = Wis de afbeelding die nu in de LIVE-weergave staat. De decoder blijft draaien — gebruik RX herstarten om een afbeelding in uitvoering te laten varen en op de volgende header te luisteren.
-
-sstv-sensitivity-hint = Past het signaalniveau aan dat naar de SSTV-decoder gaat. 0 = huidig automatisch niveau (Auto). Negatieve waarden dempen, positieve waarden versterken. Klik op Auto om terug te keren naar het automatische niveau.
-
-sstv-auto-level-hint = Keert terug naar het automatische niveau (referentie 0) en schakelt handmatige aanpassing uit. Gemarkeerd zolang actief.
+sstv-clear-rx-hint = Gooit het beeld weg — een afgemaakt en een half getekend beeld — en luistert naar de volgende header.
 
 sstv-audio-present-no-header = audio aanwezig · nog geen SSTV-header
 
@@ -8920,7 +8885,6 @@ sessionqso-include-cw = CW opnemen
 
 decodes-live-log = LIVE LOG
 
-decodes-setup = ⚙ INSTELLEN
 
 schedule-colour-all = Kleur
 
@@ -8968,7 +8932,6 @@ tx-bands-notice-new = Zenden staat op alle banden uit. Kies de banden waarop dez
 
 tx-bands-notice-carried = Uw zendbanden zijn overgenomen uit de vorige versie. Zenden blijft geblokkeerd tot u ze één keer hebt gecontroleerd en bevestigd. Vanwege het risico voor de radio: controleer elke optie zorgvuldig.
 
-tx-bands-ptt-off = Zenden staat uit voor deze band, of de zendbanden zijn nog niet bevestigd (Instellingen → Radio → Zendbanden).
 
 adsbmap-surface-asphalt = asfalt
 
@@ -9036,3 +8999,305 @@ schedule-col-local = Lokaal
 tx-bands-off = Zenden staat uit op { $band }: deze band is in uw instellingen niet toegestaan, dus uw zender is niet geschikt om op deze band te zenden. (Maximaal { $max } keer per sessie getoond.)
 
 frame-band-tx = BAND TX
+
+tx-off-band = ZENDEN VERBODEN — { $freq } MHz ({ $band }) is geen gevalideerde zendband. Vink aan en valideer onder Instellingen → Radio → Zendbanden.
+
+tx-off-unconfirmed = ZENDEN VERBODEN — de zendbanden van deze radio zijn nog niet gevalideerd. Controleer en bevestig onder Instellingen → Radio → Zendbanden.
+
+aircraft-hover-lookup-retry = geen antwoord — opnieuw proberen over { $s } s
+
+adsbmap-airport-navaids-head = Radiobakens op het terrein
+
+adsbmap-airport-no-freq = Geen frequentie gepubliceerd voor deze luchthaven
+
+topbar-preset-right-click = Rechtsklik om deze voorinstelling te wijzigen
+
+topbar-preset-edit = VOORINSTELLING BEWERKEN
+
+topbar-preset-label = Label
+
+topbar-preset-label-hint = Wat de chip toont. Maximaal 8 tekens.
+
+topbar-preset-lo = Laag
+
+topbar-preset-hi = Hoog
+
+topbar-preset-use-current = Huidige gebruiken
+
+topbar-preset-use-current-hint = De randen van het huidige filter van de ontvanger overnemen
+
+topbar-preset-save = Opslaan
+
+topbar-preset-reset = Herstellen
+
+topbar-preset-reset-hint = De ingebouwde voorinstelling van deze modus terugzetten
+
+topbar-preset-cancel = Annuleren
+wefax-schedule = SCHEMA
+wefax-schedule-hint = Opent het door { $station } gepubliceerde schema — kaarten en UTC-tijden — in een browser.
+
+tx-bands-check-again = OPNIEUW
+
+tx-bands-check-again-hint = Trekt de bevestiging in om de lijst opnieuw te bekijken. Een band wijzigen doet dat al vanzelf.
+
+settings-radio-hpsdr-diversity = Tweede antenne op ADC 2 (diversity)
+
+settings-radio-hpsdr-diversity-hint = Stuurt de twee ADC's van de kaart als een gesynchroniseerd paar: de eerste antenne op ADC 1, een tweede op ADC 2. Cancel onderdrukt een lokale stoorbron, Combine vult fading op. Vereist een Protocol 2-kaart waarvan de firmware Diversity biedt (bijvoorbeeld de TRX-DUO vanaf v0.7.0) en DDC 1. DDC 2 is dan de tweede antenne en kan geen eigen radio zijn. Werkt na Apply.
+topbar-bw-hint-title = Filter instellen en opslaan
+
+topbar-bw-hint-body = Klik om de filterinstellingen te openen. Rechtsklik op een preset om die te wijzigen, of klik op M+ om de huidige doorlaatband in je eigen geheugen op te slaan.
+
+topbar-preset-memory-hint = Leeg geheugen: klik om de huidige doorlaatband hier op te slaan, rechtsklik om er een in te typen
+
+settings-dyndns = DYNAMISCHE DNS
+
+settings-dyndns-hint = Het update-adres van de provider, met token. Leeg laten is uit: er wordt niets verstuurd en het programma blijft zoals het is. Het adres is geheim en komt nooit in een log.
+
+settings-dyndns-address = Adres
+
+settings-dyndns-every = Elke
+
+settings-dyndns-last = Laatste update { $when }: { $answer }
+
+settings-dyndns-off = Uit — geen adres, er wordt niets verstuurd.
+
+settings-dyndns-waiting = Wacht op het eerste antwoord…
+
+settings-dyndns-token-note = Het adres bevat je token: het staat leesbaar in net.json en gaat mee naar elk scherm dat met dit station verbonden is. Het komt nooit in een log.
+
+publicsdr-mine = MIJN
+
+publicsdr-mine-hint = Alleen de ontvangers die je hebt gemarkeerd
+
+publicsdr-mine-empty = Nog niets gemarkeerd — het ☆ op een rij bewaart die ontvanger hier.
+
+publicsdr-star-receiver = Deze ontvanger in MIJN bewaren
+
+publicsdr-unstar-receiver = Deze ontvanger uit MIJN halen
+
+
+sstv-sync-pulses = SYNCPULSEN
+
+sstv-sync-pulses-hint = Hoeveel syncpulsen de ontvanger wil voordat hij een beeld tekent zonder VIS-header: meer is rustiger op een rumoerige band, minder pikt een lopende uitzending eerder op. De lock begint altijd op de nieuwste puls, dus een foto verliest hoe dan ook niets.
+
+sstv-not-saved-not-a-picture = Laatste beeld niet bewaard: het was ruis, geen foto.
+
+sstv-not-saved-no-picture = Laatste beeld niet bewaard: het signaal bevatte geen foto.
+
+sstv-save-all = ALLES BEWAREN
+
+sstv-save-all-hint = Bewaar elk afgemaakt beeld, ook wat de ontvanger ruis zou noemen. Standaard uit: de poort houdt de ruis van een stille band uit de galerij, en dit is de terugweg voor een foto die er nauwelijks is.
+
+settings-controls-cw-keeps-the-fine-grid = In CW klikt het op het 10 Hz-raster wat hier ook staat: een CW-signaal is smaller dan een raster voor spraak kan raken.
+
+settings-servers-decoded-cw-udp = Gedecodeerde CW via UDP
+
+settings-servers-decoded-cw-udp-host-hint = 127.0.0.1 bereikt programma's op deze computer; een LAN-adres of het broadcastadres van dit subnet bereikt andere.
+
+settings-servers-decoded-cw-udp-port-hint = Standaard 9998
+
+windows-clear = WISSEN
+
+windows-clear-sure = ZEKER?
+
+windows-clear-hint = Alle geheugenkanalen wissen. Twee keer klikken; mappen blijven.
+
+navtex-copies = { $direct } goed · { $repaired } hersteld · { $lost } verloren
+
+aircraft-label-selected-altitude = Geselecteerde hoogte
+
+aircraft-label-selected-heading = Geselecteerde koers
+
+aircraft-label-qnh = QNH
+
+aircraft-label-airspeed = Luchtsnelheid
+
+aircraft-label-heading = Koers
+
+aircraft-label-autopilot = Automatische piloot
+
+aircraft-label-adsb-version = ADS-B-versie
+
+aircraft-label-accuracy = Nauwkeurigheid
+
+aircraft-autopilot-off = geen modus actief
+aircraft-track-kml = Spoor opslaan (KML)
+
+aircraft-track-kml-hover = Slaat de posities op die het station van dit vliegtuig bewaarde als KML-spoor voor Google Earth, met tijd en hoogte. Een lange stilte onderbreekt de lijn.
+
+aircraft-track-kml-saved = { $name } opgeslagen.
+
+topbar-changed-cw-peak = CW-piek
+
+topbar-caption-cw-peak = CW-piek
+
+topbar-apf-width = breedte
+
+topbar-apf-gain = versterking
+
+topbar-apf-off-hover = CW-piekfilter (APF) — tilt het signaal op de CW-toonhoogte boven de ruis en de buren uit. Klik om te openen
+
+topbar-apf-on-hover = CW-piekfilter: { $width } Hz breed, tilt de toonhoogte { $gain } dB op. Klik voor de instellingen
+
+topbar-apf-hint = Gecentreerd op de CW-toonhoogte en volgt die. Vóór de AGC; de decoders horen het signaal nog zoals het binnenkwam.
+
+topbar-apf-rig-audio-hover = CW-piekfilter — niet op deze radio: wat u hoort is de eigen audio van het toestel, en het filter werkt op hier gedemoduleerde audio
+
+sondemap-no-sonde-yet = Nog geen radiosonde ontvangen
+
+aircraft-mode-sonde-hover = Radiosondes (RS41, 400–406 MHz) — weerballonnen, met hun vliegroute
+
+sonde-decoding = DECODEREN
+
+sonde-decoding-off = DECODER UIT
+
+sonde-count = Sondes: { $n }
+
+sonde-frames = Frames: { $n }
+
+sonde-channel = Kanaal
+
+sonde-channel-hover = De sondefrequentie waarop wordt geluisterd (400–406 MHz). De radio wordt er ook op afgestemd, zodat het kanaal in het venster ligt.
+
+sonde-off-note = De radiosonde-decoder staat uit. Druk op SONDE om hem te starten.
+
+sonde-col-serial = Sonde
+
+sonde-col-alt = Hoogte
+
+sonde-col-climb = Stijging
+
+sonde-col-speed = Snelheid
+
+sonde-col-battery = Batterij
+
+sonde-col-heard = Ontvangen
+
+sonde-scan = Scan
+
+sonde-scan-hover = Zoekt in het hele samplevenster naar sondes en decodeert er tot vier tegelijk, in plaats van op één kanaal te luisteren. Het venster moet ze bestrijken: het kanaalveld centreert de radio.
+settings-audio-radio-out-level = TX-mixerniveau
+
+settings-audio-radio-out-level-hint = ALSA-afspeelniveau van het audio-uitvoerapparaat van de radio. Verhoog voor een USB-rig (SS9900v) zodat de VOX triggert. Alleen Linux.
+
+settings-audio-radio-in-level = RX-mixerniveau
+
+settings-audio-radio-in-level-hint = ALSA-opnameniveau van het audio-invoerapparaat van de radio. Alleen Linux.
+sonde-online = Online (SondeHub)
+
+sonde-online-hover = Toont ook sondes die andere stations hebben ontvangen, uit de openbare lijst van SondeHub. Alleen lezen: uw locator op 0,1° afgerond en een straal van 400 km worden verstuurd; er wordt niets geüpload. Uit tot u het inschakelt.
+
+sonde-online-count = { $n } online
+
+sonde-online-no-grid = Vul uw locator in bij de instellingen van de digitale modes om online sondes te zien.
+
+sonde-online-failed = SondeHub antwoordde niet.
+sonde-export = Vlucht exporteren
+
+sonde-export-kml-hover = De vlucht van deze sonde opslaan als KML-track (Google Earth): tijd, lengtegraad, breedtegraad, hoogte in meters
+
+sonde-export-csv-hover = De vlucht van deze sonde opslaan als CSV-tabel voor een spreadsheet: tijd, breedtegraad, lengtegraad, hoogte in meters
+
+sonde-export-none = Nog geen positie bewaard voor deze sonde.
+
+sonde-col-temp = Temp.
+
+sonde-col-humidity = Vochtigheid
+
+sonde-col-pressure = Druk
+
+settings-net-broadcast-import-needs-station = Verbind met een station om te importeren.
+
+
+sonde-online-why-signin = Het station vraagt eerst om aanmelden.
+
+sonde-online-why-busy = Het station vraagt SondeHub al zo vaak als is toegestaan. Probeer het over een minuut opnieuw.
+
+sonde-online-why-upstream = Het station kon SondeHub niet bereiken.
+
+sonde-online-why-unreadable = Het antwoord was geen lijst met sondes.
+
+sonde-online-why-no-station = Geen station om te vragen, en deze pagina kan SondeHub zelf niet bereiken.
+
+sonde-online-why-http = Antwoord: HTTP { $n }.
+settings-general-band-plan = Bandplan
+
+settings-general-band-plan-built-in = Ingebouwd (IARU)
+
+settings-general-band-plan-germany-nrw = Duitsland (NRW, SWL)
+
+settings-general-band-plan-own = Eigen van de station
+
+settings-general-band-plan-hint = Kies een meegeleverd bandplan. Het vervangt bandplan.json; de ingebouwde IARU-tabellen blijven de standaard.
+
+sonde-card-source = Bron
+
+sonde-card-source-radio = Deze radio
+
+sonde-card-source-hub = SondeHub (door een ander station gehoord)
+
+sonde-card-model = Model
+
+sonde-card-maker = Fabrikant
+
+sonde-card-variant = Variant
+
+sonde-card-position = Positie
+
+sonde-card-from-you = Vanaf u
+
+sonde-card-heading = Koers
+
+sonde-card-satellites = Satellieten
+
+sonde-card-snr = Signaal-ruisverhouding
+
+sonde-card-station = Gehoord door
+
+sonde-card-station-position = Positie van het station
+
+sonde-card-antenna = Antenne
+
+sonde-card-software = Software
+
+sonde-card-frames = Ontvangen frames
+
+sonde-card-open = Openen op { $site }
+
+sonde-card-close = Sluiten
+
+aircraft-mode-vor-hover = Lees het VOR-baken waarop de radio is afgestemd: radiaal en Morse-roepletters
+
+vor-audio-front = Deze ontvanger levert gedemoduleerde audio; de VOR-uitlezing heeft de ruwe I/Q-stroom nodig.
+
+vor-outside-window = Het afgestemde kanaal ligt buiten de bandbreedte die de ontvanger levert. Centreer de ontvanger erop.
+
+vor-not-in-band = Stem af op een VOR-baken (108,00–117,95 MHz) om de radiaal te lezen.
+
+vor-locked = VERGRENDELD
+
+vor-no-lock = GEEN LOCK
+
+vor-no-lock-hover = Het variabele 30 Hz-signaal of de 9960 Hz-referentie ontbreekt of is te zwak. Een ILS-localizer op deze band vergrendelt nooit.
+
+vor-ident-heard = Roepletters gehoord: { $ident }
+
+vor-ident-waiting = Luisteren naar de roepletters (ongeveer elke 10 s)…
+
+vor-charted = Op de kaart: { $ident } — { $name }
+
+vor-var-depth = 30 Hz AM: { $pct } % van de draaggolf
+
+vor-ref-depth = 9960 Hz FM: { $pct } % van de draaggolf, zwaai ±{ $dev } Hz
+
+vor-caveat = De radiaal is de peiling van de ontvanger vanaf het baken, in het magnetisch noorden van het baken zelf. Niet om mee te navigeren.
+
+vor-nearby = VOR's het dichtst bij uw station
+
+vor-no-grid = Vul uw locator in bij de instellingen voor digitale modi om de dichtstbijzijnde VOR's te tonen.
+
+vor-tune-hover = Dit VOR afstemmen in AM
+
+tx-bands-power-hint = Het maximale vermogen op deze band met Drive op het maximum, in watt. Laat op — staan als u het niet weet.
+
+tx-bands-power-note = Optioneel. Een radio zonder vermogensmeter gebruikt deze waarden om het zendvermogen in watt op de S-meter te tonen; zonder toont hij de Drive-instelling in procenten.

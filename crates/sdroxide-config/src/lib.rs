@@ -568,12 +568,26 @@ const RTL433_FLEX_SEED: &str = "\
 /// what makes the file editable and belong with the type rather than with the
 /// code that moves bytes. See [`sdroxide_types::BandPlan::to_json_document`].
 ///
-/// Called in exactly one place — seeding a file that is not there yet — and it
-/// should stay that way. An existing `bandplan.json` is the operator's
-/// document; nothing in sdroxide rewrites it, so their spacing, their ordering
-/// and anything they added to the `readme` all survive untouched.
+/// Called when seeding a file that is not there yet, and when the operator
+/// deliberately chooses a shipped band plan from Settings → General. Those are
+/// the only two callers, and they should stay the only two: an existing
+/// `bandplan.json` is the operator's document, so it is never rewritten
+/// silently — their spacing, their ordering and anything they added to the
+/// `readme` survive until they themselves pick another plan.
 pub fn save_band_plan(plan: &sdroxide_types::BandPlan) -> Result<(), ConfigError> {
     write_atomic(&config_dir()?, BAND_PLAN_FILE, &plan.to_json_document())
+}
+
+/// The operator's own receive filter presets (`filter_presets.json`), each
+/// standing in for one of a mode's built-in chips. A missing file is none.
+pub fn load_filter_presets() -> Vec<sdroxide_types::CustomFilterPreset> {
+    load_json_list("filter_presets.json")
+}
+
+pub fn save_filter_presets(
+    presets: &[sdroxide_types::CustomFilterPreset],
+) -> Result<(), ConfigError> {
+    save_json("filter_presets.json", &presets)
 }
 
 /// Load just the remote-access credentials.
@@ -903,6 +917,21 @@ impl Store {
         // reach.
         if (!existed || quarantined) && cfg.tx_band_enable.is_none() {
             cfg.tx_band_enable = Some(Vec::new());
+        }
+        // **"Allow transmit on 11 m (CB)" and the 11M-CB tick are one setting
+        // shown twice**, and the settings dialog keeps them in step — but only
+        // while it is open and one of the two changes. A `radio.json` written
+        // before the tick existed, or one whose dialog was never opened, keeps
+        // the permission without the band: the operator ticks "Allow transmit
+        // on 11 m", the band list still has no 11 m, and every key-down on the
+        // citizens' band is refused with nothing on screen connecting the two
+        // (reported on the bench, 2026-11-01, chasing a transmitter that would
+        // not hold a burst).
+        //
+        // Reconciled here, in memory, rather than written back: this is a
+        // getter, and the operator's next Apply is what persists it.
+        if cfg.tx_band_enable.is_some() && load_cb_tx_allowed() {
+            cfg.set_tx_band(sdroxide_types::Band::M11, true);
         }
         if quarantined {
             warn!(
@@ -2310,6 +2339,16 @@ pub fn load_hfdl_config() -> sdroxide_types::HfdlSettings {
     load_json::<sdroxide_types::HfdlSettings>("hfdl.json").sane()
 }
 
+/// Radiosonde decoder preferences: the lane's on/off and the channel it
+/// centres on (`sonde.json`).
+pub fn load_sonde_config() -> sdroxide_types::SondeSettings {
+    load_json::<sdroxide_types::SondeSettings>("sonde.json").sane()
+}
+
+pub fn save_sonde_config(cfg: &sdroxide_types::SondeSettings) -> Result<(), ConfigError> {
+    save_json("sonde.json", cfg)
+}
+
 pub fn save_hfdl_config(cfg: &sdroxide_types::HfdlSettings) -> Result<(), ConfigError> {
     save_json("hfdl.json", cfg)
 }
@@ -3314,36 +3353,26 @@ pub fn import_schedule_file(path: &std::path::Path) -> Result<ImportedSchedule, 
 /// Those must not be concatenated onto the year digits.
 fn aoki_season_from_path(path: &std::path::Path) -> Option<String> {
     let stem = path.file_stem()?.to_str()?;
-    let lower = stem.to_ascii_lowercase();
-
-    // Prefer the exact Aoki naming: xtNN / ncNN / bNN, even if there is " (1)" etc
-    if let Some(i) = lower.find("xt") {
-        let bytes = lower.as_bytes();
-        if i + 4 <= bytes.len() && bytes[i + 2].is_ascii_digit() && bytes[i + 3].is_ascii_digit() {
-            return Some(format!("xt{}{}", bytes[i + 2] as char, bytes[i + 3] as char));
-        }
-    }
-    if let Some(i) = lower.find("nc") {
-        let bytes = lower.as_bytes();
-        if i + 4 <= bytes.len() && bytes[i + 2].is_ascii_digit() && bytes[i + 3].is_ascii_digit() {
-            return Some(format!("nc{}{}", bytes[i + 2] as char, bytes[i + 3] as char));
-        }
-    }
-    if let Some(i) = lower.find('b') {
-        let bytes = lower.as_bytes();
-        if i + 3 <= bytes.len() && bytes[i + 1].is_ascii_digit() && bytes[i + 2].is_ascii_digit() {
-            return Some(format!("b{}{}", bytes[i + 1] as char, bytes[i + 2] as char));
-        }
-    }
-
-    // Fallback to the old behaviour for odd names
-    let clean: String = lower
+    // A browser that downloads the same file twice appends " (1)", " (2)"; the
+    // season is everything before that. It is then kept **as published** —
+    // `xta26`, `ncb24`, `b24` — because that is the name a *download* files the
+    // same schedule under, and two spellings of one season would leave two
+    // cache files to choose between (see
+    // `importing_another_season_leaves_one_aoki_file_to_find`).
+    let name: String = stem
+        .split(" (")
+        .next()
+        .unwrap_or(stem)
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
-        .take(8)
-        .collect();
-    let named = clean.starts_with("xt") || clean.starts_with("nc") || clean.starts_with("b2");
-    (named && clean.chars().any(|c| c.is_ascii_digit())).then_some(clean)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let named = name.starts_with("xt") || name.starts_with("nc") || name.starts_with('b');
+    let has_season = name.len() >= 3
+        && name.len() <= 8
+        && named
+        && name.chars().any(|c| c.is_ascii_digit());
+    has_season.then_some(name)
 }
 
 /// HFCC's cached package, unpacked and parsed.
@@ -5342,6 +5371,19 @@ mod tests {
         save_hfdl_channels(&[5_451, 8_843, 11_184]).unwrap();
         assert!(root.join("hfdl_channels.json").exists());
         assert_eq!(load_hfdl_channels(), vec![5_451, 8_843, 11_184]);
+
+        // Custom filter presets round-trip the same way.
+        assert!(load_filter_presets().is_empty(), "no file, no custom presets");
+        let preset = sdroxide_types::CustomFilterPreset {
+            mode: sdroxide_types::Mode::Usb,
+            slot: 1,
+            label: "Rag".into(),
+            lo: 100.0,
+            hi: 3000.0,
+        };
+        save_filter_presets(std::slice::from_ref(&preset)).unwrap();
+        assert!(root.join("filter_presets.json").exists());
+        assert_eq!(load_filter_presets(), vec![preset]);
 
         unsafe { std::env::remove_var("SDROXIDE_CONFIG_DIR") };
     }

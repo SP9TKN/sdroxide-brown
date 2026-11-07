@@ -354,6 +354,8 @@ impl super::SdroxideApp {
                     }
                     if ui.small_button(tr!("aircraft-show")).clicked() {
                         self.aircraft_watch_view = true;
+                        self.aircraft_sonde = false;
+                        self.aircraft_vor = false;
                         self.aircraft_cards = false;
                     }
                 });
@@ -382,7 +384,9 @@ impl super::SdroxideApp {
                                         shown,
                                         self.aircraft_cards
                                             || self.aircraft_watch_view
-                                            || self.aircraft_stats_view,
+                                            || self.aircraft_stats_view
+                                            || self.aircraft_sonde
+                                            || self.aircraft_vor,
                                     ),
                                     m.label,
                                     egui::vec2(COLUMN_W - 8.0, BUTTON_H),
@@ -390,6 +394,8 @@ impl super::SdroxideApp {
                                 .on_hover_text(mode_hover(m.mode));
                                 if b.clicked() {
                                     self.aircraft_view = m.mode;
+                                    self.aircraft_sonde = false;
+                        self.aircraft_vor = false;
                                     self.aircraft_cards = false;
                                     self.aircraft_watch_view = false;
                                     self.aircraft_stats_view = false;
@@ -400,6 +406,38 @@ impl super::SdroxideApp {
                                         self.state.active_freq_hz(),
                                     ));
                                 }
+                            }
+                            let b = crate::chrome::chip_sized(
+                                ui,
+                                self.aircraft_sonde,
+                                "SONDE",
+                                egui::vec2(COLUMN_W - 8.0, BUTTON_H),
+                            )
+                            .on_hover_text(tr!("aircraft-mode-sonde-hover"));
+                            if b.clicked() {
+                                self.aircraft_sonde = true;
+                                self.aircraft_vor = false;
+                                self.aircraft_cards = false;
+                                self.aircraft_watch_view = false;
+                                self.aircraft_stats_view = false;
+                                cmds.extend(super::sonde::button_commands(
+                                    &self.state.sonde,
+                                    self.state.active_vfo,
+                                ));
+                            }
+                            let b = crate::chrome::chip_sized(
+                                ui,
+                                self.aircraft_vor,
+                                "VOR",
+                                egui::vec2(COLUMN_W - 8.0, BUTTON_H),
+                            )
+                            .on_hover_text(tr!("aircraft-mode-vor-hover"));
+                            if b.clicked() {
+                                self.aircraft_vor = true;
+                                self.aircraft_sonde = false;
+                                self.aircraft_cards = false;
+                                self.aircraft_watch_view = false;
+                                self.aircraft_stats_view = false;
                             }
                             ui.add_space(6.0);
                             let n = self.aircraft_registry.len()
@@ -413,6 +451,8 @@ impl super::SdroxideApp {
                             .on_hover_text(tr!("aircraft-cards-hover"));
                             if b.clicked() {
                                 self.aircraft_cards = !self.aircraft_cards;
+                                self.aircraft_sonde = false;
+                        self.aircraft_vor = false;
                                 self.aircraft_watch_view = false;
                                 self.aircraft_stats_view = false;
                             }
@@ -431,6 +471,8 @@ impl super::SdroxideApp {
                             .on_hover_text(tr!("aircraft-watch-hover"));
                             if b.clicked() {
                                 self.aircraft_watch_view = !self.aircraft_watch_view;
+                                self.aircraft_sonde = false;
+                        self.aircraft_vor = false;
                                 self.aircraft_cards = false;
                             }
                             let b = crate::chrome::chip_sized(
@@ -442,6 +484,8 @@ impl super::SdroxideApp {
                             .on_hover_text(tr!("aircraft-stats-hover"));
                             if b.clicked() {
                                 self.aircraft_stats_view = !self.aircraft_stats_view;
+                                self.aircraft_sonde = false;
+                        self.aircraft_vor = false;
                                 self.aircraft_cards = false;
                             }
                             ui.add_space(6.0);
@@ -467,7 +511,11 @@ impl super::SdroxideApp {
             );
             ui.vertical(|ui| {
                 ui.set_min_width(ui.available_width());
-                if self.aircraft_watch_view {
+                if self.aircraft_sonde {
+                    self.aircraft_sonde_pane(ui, cmds, h);
+                } else if self.aircraft_vor {
+                    self.aircraft_vor_pane(ui, cmds, h);
+                } else if self.aircraft_watch_view {
                     self.aircraft_watch_pane(ui, h);
                 } else if self.aircraft_stats_view {
                     self.aircraft_stats_pane(ui, h);
@@ -768,6 +816,7 @@ impl super::SdroxideApp {
         }
         let mut picked = None;
         let mut history_pressed = None;
+        let mut kml_saved: Option<String> = None;
         let has_station = peer.is_some();
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
@@ -851,6 +900,21 @@ impl super::SdroxideApp {
                                     "aircraft_card_history",
                                     aircraft_history::rows(j, now),
                                 );
+                                // The kept positions as a track for Google Earth.
+                                if let Some(kml) = sdroxide_aircraft_history::kml::track(j) {
+                                    ui.add_space(4.0);
+                                    if ui
+                                        .small_button(tr!("aircraft-track-kml"))
+                                        .on_hover_text(tr!("aircraft-track-kml-hover"))
+                                        .clicked()
+                                    {
+                                        let name =
+                                            sdroxide_aircraft_history::kml::file_name(j, now);
+                                        crate::download::save(&name, kml.as_bytes());
+                                        kml_saved =
+                                            Some(tr!("aircraft-track-kml-saved", name = name));
+                                    }
+                                }
                             }
                             HistoryState::Unavailable(r) => {
                                 ui.label(RichText::new(r.note()).size(10.5).weak());
@@ -873,6 +937,9 @@ impl super::SdroxideApp {
         });
         if let Some(i) = history_pressed {
             self.aircraft_online.history.toggle(i);
+        }
+        if let Some(note) = kml_saved {
+            self.aircraft_online.export.set_notice(note, now);
         }
         if picked.is_some() {
             self.aircraft_card_sel = picked;

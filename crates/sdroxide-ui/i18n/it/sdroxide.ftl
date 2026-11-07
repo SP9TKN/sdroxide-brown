@@ -824,7 +824,7 @@ settings-servers-t-127-0-0-1-reaches-2 = 127.0.0.1 raggiunge i client su questa 
 settings-servers-t-12060-port-n1mm-s-documentation = 12060 è la porta che raccomanda la documentazione di N1MM
 settings-servers-station-name = Nome della stazione
 settings-servers-what-n1mm-calls-stationname-name = Ciò che N1MM chiama StationName: il nome del computer che ha inviato il pacchetto. I logger lo mostrano per distinguere una postazione operativa dall'altra.
-settings-servers-cw-panel-s-copy-plain = La copia del pannello CW come testo semplice, un datagramma UDP per ogni pezzo non appena si stabilizza — per un controller di stazione, la finestra CW di un logger o uno script. Nessun protocollo: un ascoltatore accoda semplicemente ciò che arriva (prova nc -ul 9999). Viene inviato solo testo stabilizzato, mai la coda che il decodificatore sta ancora rivedendo. Ogni radio ha il proprio interruttore.
+settings-servers-cw-panel-s-copy-plain = La copia del pannello CW come testo semplice, un datagramma UDP per ogni pezzo non appena si stabilizza — per un controller di stazione, la finestra CW di un logger o uno script. Nessun protocollo: un ascoltatore accoda semplicemente ciò che arriva (prova nc -ul 9998). Viene inviato solo testo stabilizzato, mai la coda che il decodificatore sta ancora rivedendo. Ogni radio ha il proprio interruttore.
 settings-servers-apply = {" "}APPLICA{" "}
 settings-servers-persist-re-open-broadcast-sockets = Salva e (ri)apri i socket di trasmissione
 settings-servers-hamlib-rigctld-server = Server rigctld di Hamlib
@@ -2765,10 +2765,6 @@ setup-fox-signals = Segnali Fox
 setup-once = {" "}insieme
 setup-simultaneous-transmissions-spaced-60-hz = Trasmissioni simultanee, distanziate di 60 Hz. Condividono la potenza del trasmettitore, quindi più segnali significa che ciascuno è più debole.
 setup-tx-audio = Audio TX
-
-    This level belongs to this mode alone. A mode you have never set starts from the FM figure, and the sideband modes start from their own — so a deviation set for 1200 baud never lands on FT8.
-
-    This level belongs to this mode alone: FT8, RTTY, PSK and MCW each keep their own, because they do not load a modulator the same way. The same rail is on the transmit strip, where you can reach it while you are transmitting.
 setup-deviation-fm = deviazione, in FM
 setup-drive-ssb = pilotaggio, in SSB
 setup-grid = Locatore
@@ -2852,8 +2848,6 @@ sstv-auto = Auto
 sstv-signal = Segnale
 sstv-station-sending-mode-sdroxide-does = Una stazione sta trasmettendo in un modo che sdroxide non ha. Il segnale e la sintonia vanno bene — semplicemente non esiste un decodificatore per questo. Nulla da correggere dalla tua parte.
 sstv-listening = in ascolto…
-sstv-restart-rx = Riavvia RX
-sstv-abandon-picture-being-received-listen = Abbandona l'immagine in ricezione e resta in ascolto della successiva intestazione. Per una trasmissione che ha iniziato a decodificarsi nel modo sbagliato — altrimenti il ricevitore resta impegnato finché quel modo non finisce.
 sstv-callsign-last-station-sent-fsk = Il nominativo che l'ultima stazione ha inviato come FSK ID dopo la sua immagine.
 sstv-tx-slant = Inclinazione TX
 sstv-transmit-clock-trim-ppm-remove = Correzione del clock di trasmissione (ppm) per eliminare l'inclinazione sul decodificatore dell'altro capo
@@ -3241,7 +3235,7 @@ wefax-finished-charts-collect-here = Le carte completate si raccolgono qui.
 wefax-delete-chart = Elimina questa carta
 wefax-loading = caricamento…
 wefax-stations = STAZIONI
-wefax-broadcast-radiofax-schedules-picking-one = Programmi di radiofax di radiodiffusione — sceglierne uno sintonizza la sintonia
+wefax-broadcast-radiofax-schedules-picking-one = Programmi di radiofax di radiodiffusione — sceglierne uno sintonizza la sintonia e imposta la velocità di linea
 wefax-frequencies-are-published-carrier-dial = Le frequenze sono la portante pubblicata; la sintonia va 1,9 kHz sotto di essa, cosa che viene fatta per te. I programmi cambiano e le stazioni chiudono — consideralo un punto da cui iniziare a cercare, non un orario.
 wefax-delete-chart-store = Elimina questa carta dall'archivio
 wefax-newer = ◀ PIÙ RECENTE
@@ -3524,7 +3518,6 @@ qo100-write-converter-lnb-offset-puts = Scrive l'offset del convertitore/LNB che
 qo100-write-converter-lnb-offset-puts-2 = Scrive l'offset del convertitore/LNB che porta la stima del tracker su 10489.750 MHz, e riapre il ricevitore — la stessa breve interruzione che fa Impostazioni ▸ Radio ▸ Applica
 qo100-waiting-second-crc-valid-frame = In attesa di un secondo frame con CRC valido prima di proporre di scrivere questo — un solo aggancio potrebbe essere una coincidenza
 qo100-write-corrected-converter-lnb-offset = Scrive l'offset del convertitore/LNB corretto e riapre il ricevitore — una breve interruzione, la stessa che fa Impostazioni ▸ Radio ▸ Applica
-qo100-decoder-runs-receiving-station-readout = il decodificatore gira sulla stazione ricevente — la sua lettura non viene inviata ai client remoti
 qo100-starting = avvio…
 qo100-searching-first-window-fills-after = ricerca in corso — la prima finestra si riempie dopo circa 24 s, poi si ripete
 
@@ -4039,7 +4032,7 @@ navtex-character-phase-locked-signal-being = La fase dei caratteri è agganciata
 navtex-characters-whose-first-copy-was = Caratteri la cui prima copia era corrotta e sono stati presi dalla ripetizione cinque slot dopo, e quelli in cui entrambe erano errate. Un carattere NAVTEX è inviato due volte; questa è tutta la sua correzione d'errore.
 navtex-swap-mark-space-tones-signal = Scambia i toni di marcatura e spazio, per un segnale ricevuto sull'altra banda laterale. Disattivato è la banda laterale superiore sulla frequenza del canale, che è ciò che indica ogni istruzione di sintonia pubblicata per il servizio.
 navtex-starting-navtex-receiver = avvio del ricevitore NAVTEX…
-navtex-nothing-yet-station-transmits-ten = ancora nulla — una stazione trasmette per dieci minuti ogni quattro ore
+navtex-nothing-yet-station-transmits-ten = ancora nulla — le stazioni trasmettono in fasce programmate, e alcune ogni volta che hanno un avviso
 navtex-cut-short = interrotto
 navtex-message = MESSAGGIO
 navtex-time-day-stated-message-utc = Ora del giorno indicata nel messaggio (UTC): solo visualizzazione
@@ -4639,7 +4632,6 @@ macros-most = { $value } è il massimo
 
 ## navtex: messages with values (src/app/panels/navtex.rs)
 
-navtex-repaired-lost = { $repaired } riparati · { $lost } persi
 navtex-characters-lost = { $lost } caratteri persi
 
 ## packet: messages with values (src/app/panels/packet.rs)
@@ -5405,17 +5397,6 @@ navtex-hunting-hint =
 
 navtex-sensitivity-hint =
     Sensibilità — con quanta facilità il decodificatore si aggancia a un segnale e lo mantiene.
-navtex-loss-limit-hint =
-    Slot consecutivi in cui nessuna delle due copie è leggibile prima che la sincronizzazione venga persa.
-navtex-disagree-limit-hint =
-    Slot consecutivi in cui entrambe le copie sono state interpretate ma discordano prima che la sincronizzazione venga persa.
-
-    Auto usa le soglie di riferimento (0), cioè il comportamento di fabbrica.
-
-    + accetta un segnale più debole o più rumoroso; − attende un segnale più pulito prima di dichiarare la sincronizzazione, ed è ciò che impedisce al rumore di essere letto come caratteri.
-
-    Non è il volume: NAVTEX è FSK, quindi i grigi dipendono dai toni, non dall'intensità del segnale.
-
 navtex-auto-hint = Torna alle soglie di riferimento (0). Evidenziato quando attivo.
 
 navtex-tune-dial-usb-below-channel = Sintonizza qui (USB, 1.710 kHz sotto il canale).
@@ -5796,26 +5777,9 @@ wefax-centre = CENTRA
 
 wefax-centre-hint = Sposta la sintonia di { $sign }{ $off } Hz in modo che la sottoportante torni a 1900 Hz — il ricevitore è fuori di { $off } Hz, ed è ciò che trasforma la carta in una pagina bianca.
 
-wefax-sensitivity-hint =
-    Sensibilità — con quanta facilità il decodificatore avvia e mantiene una carta.
-
-    Auto usa le soglie misurate dal segnale di fasatura della carta stessa, che è il riferimento 0.
-
-    + accetta carte più deboli, più tenui o più rumorose; − attende un segnale pulito prima di iniziare.
-
-    Non è volume né contrasto: un fax è modulato in frequenza, quindi i grigi derivano dai toni a 1500 / 2300 Hz, non dalla forza del segnale.
-
-wefax-auto-hint = Torna alle soglie di riferimento (0) e lascia al comando le misurazioni proprie del decodificatore. Evidenziato quando attivo.
-
 wefax-auto-start-hint = Inizia una carta quando si sente il tono di avvio a 300 Hz (IOC 576) o a 675 Hz, oppure, se il tono è andato perso in un fading o sotto una portante, quando arrivano alcuni secondi del segnale di fasatura — e termina quella in corso e fasa la nuova quando arriva la trasmissione successiva, che sia o no arrivato prima un tono di stop. Una portante sul canale non avvia nulla.
 
 wefax-fit = ADATTA
-
-wefax-rotate-180 = RUOTA 180°
-
-wefax-rotate-hint = Ruota la carta sullo schermo di 180° — per un'immagine arrivata capovolta. Gira l'immagine che vedi; salvala poi per mantenere la rotazione.
-
-wefax-rotate-unavailable-hint = Ruota la carta sullo schermo di 180°. Disponibile a carta completa — ruotare un'immagine ancora in arrivo la rovinerebbe.
 
 wefax-save-chart-hint = Salva su questo computer la carta sullo schermo, per quanto è arrivata
 
@@ -7939,11 +7903,7 @@ sstv-keep-dial-off-hint = Off: scegliendo SSTV il dial si sposta sulla frequenza
 
 sstv-clear-rx = Cancella Rx
 
-sstv-clear-rx-hint = Cancella l'immagine attualmente mostrata nella vista LIVE. Il decodificatore continua a funzionare: usa Riavvia RX per abbandonare un'immagine in corso e attendere la prossima intestazione.
-
-sstv-sensitivity-hint = Regola il livello del segnale inviato al decodificatore SSTV. 0 = livello automatico attuale (Auto). I valori negativi attenuano, quelli positivi amplificano. Clicca Auto per tornare al livello automatico.
-
-sstv-auto-level-hint = Torna al livello automatico (riferimento 0) e disattiva la regolazione manuale. Evidenziato quando attivo.
+sstv-clear-rx-hint = Scarta l'immagine — sia una finita sia una disegnata a metà — e attende la prossima intestazione.
 
 sstv-audio-present-no-header = audio presente · ancora nessuna intestazione SSTV
 
@@ -8928,7 +8888,6 @@ sessionqso-include-cw = Includi CW
 
 decodes-live-log = LOG LIVE
 
-decodes-setup = ⚙ CONFIGURA
 
 schedule-colour-all = Colore
 
@@ -8976,7 +8935,6 @@ tx-bands-notice-new = La trasmissione è disattivata su ogni banda. Scegli le ba
 
 tx-bands-notice-carried = Le tue bande di trasmissione sono state riportate dalla versione precedente. La trasmissione resta bloccata finché non le verifichi e le confermi una volta. Per il rischio di danni alla radio, controlla con attenzione ogni opzione.
 
-tx-bands-ptt-off = La trasmissione è disattivata per questa banda, oppure le bande di trasmissione non sono ancora confermate (Impostazioni → Radio → Bande di trasmissione).
 
 adsbmap-surface-asphalt = asfalto
 
@@ -9042,3 +9000,305 @@ schedule-col-site = Sito
 schedule-col-local = Locale
 
 tx-bands-off = La trasmissione è disattivata su { $band }: questa banda non è consentita nelle tue impostazioni, quindi il tuo trasmettitore non è compatibile con la trasmissione su questa banda. (Mostrato al massimo { $max } volte per sessione.)
+
+tx-off-band = TRASMISSIONE VIETATA — { $freq } MHz ({ $band }) non è una banda di trasmissione convalidata. Spuntala e convalidala in Impostazioni → Radio → Bande di trasmissione.
+
+tx-off-unconfirmed = TRASMISSIONE VIETATA — le bande di trasmissione di questa radio non sono ancora convalidate. Controllale e convalidale in Impostazioni → Radio → Bande di trasmissione.
+
+aircraft-hover-lookup-retry = nessuna risposta — nuovo tentativo tra { $s } s
+
+adsbmap-airport-navaids-head = Radioassistenze sul campo
+
+adsbmap-airport-no-freq = Nessuna frequenza pubblicata per questo aeroporto
+
+topbar-preset-right-click = Clic destro per modificare questo preset
+
+topbar-preset-edit = MODIFICA PRESET
+
+topbar-preset-label = Etichetta
+
+topbar-preset-label-hint = Il testo del chip. Fino a 8 caratteri.
+
+topbar-preset-lo = Basso
+
+topbar-preset-hi = Alto
+
+topbar-preset-use-current = Usa attuale
+
+topbar-preset-use-current-hint = Prendi i bordi del filtro attualmente impostato sul ricevitore
+
+topbar-preset-save = Salva
+
+topbar-preset-reset = Ripristina
+
+topbar-preset-reset-hint = Ripristina il preset integrato di questa modalità
+
+topbar-preset-cancel = Annulla
+wefax-schedule = ORARIO
+wefax-schedule-hint = Apre nel browser gli orari pubblicati da { $station } — carte e orari UTC.
+
+tx-bands-check-again = RICONTROLLA
+
+tx-bands-check-again-hint = Ritira la conferma per ricontrollare la lista. Cambiare una banda lo fa già da sé.
+
+settings-radio-hpsdr-diversity = Seconda antenna sull'ADC 2 (diversity)
+
+settings-radio-hpsdr-diversity-hint = Invia i due ADC della scheda come una coppia sincronizzata: la prima antenna sull'ADC 1, una seconda sull'ADC 2. Cancel annulla una sorgente di disturbo locale, Combine riempie i fading. Richiede una scheda Protocol 2 il cui firmware offra Diversity (ad esempio il TRX-DUO dalla v0.7.0) e il DDC 1. Il DDC 2 diventa quindi la seconda antenna e non può essere una radio a sé. Ha effetto con Apply.
+topbar-bw-hint-title = Regola e memorizza il filtro
+
+topbar-bw-hint-body = Fai clic per aprire le impostazioni del filtro. Clic destro su un preset per modificarlo, oppure clic su M+ per salvare la banda passante attuale nella tua memoria.
+
+topbar-preset-memory-hint = Memoria vuota: clic per salvare qui la banda passante attuale, clic destro per digitarne una
+
+settings-dyndns = DNS DINAMICO
+
+settings-dyndns-hint = L'indirizzo di aggiornamento del fornitore, token incluso. Lasciare vuoto per disattivare: non viene inviato nulla e il programma resta com'è. L'indirizzo è un segreto e non finisce mai in un registro.
+
+settings-dyndns-address = Indirizzo
+
+settings-dyndns-every = Ogni
+
+settings-dyndns-last = Ultimo aggiornamento { $when }: { $answer }
+
+settings-dyndns-off = Disattivato — nessun indirizzo, non viene inviato nulla.
+
+settings-dyndns-waiting = In attesa della prima risposta…
+
+settings-dyndns-token-note = L'indirizzo contiene il tuo token: è salvato in chiaro in net.json e viene inviato a ogni schermo collegato a questa stazione. Non finisce mai in un registro.
+
+publicsdr-mine = MIEI
+
+publicsdr-mine-hint = Solo i ricevitori che hai contrassegnato
+
+publicsdr-mine-empty = Niente di contrassegnato — la ☆ su una riga tiene qui quel ricevitore.
+
+publicsdr-star-receiver = Tieni questo ricevitore nei MIEI
+
+publicsdr-unstar-receiver = Togli questo ricevitore dai MIEI
+
+
+sstv-sync-pulses = IMPULSI SYNC
+
+sstv-sync-pulses-hint = Quanti impulsi di sync vuole il ricevitore prima di disegnare un'immagine senza intestazione VIS: di più è più stabile su una banda rumorosa, di meno aggancia prima una trasmissione in corso. L'aggancio parte sempre dall'impulso più recente, quindi l'immagine non perde nulla.
+
+sstv-not-saved-not-a-picture = Ultima immagine non salvata: era rumore, non un'immagine.
+
+sstv-not-saved-no-picture = Ultima immagine non salvata: il segnale non conteneva un'immagine.
+
+sstv-save-all = SALVA TUTTO
+
+sstv-save-all-hint = Salva ogni immagine finita, comprese quelle che il ricevitore chiamerebbe rumore. Disattivato per impostazione predefinita: il filtro tiene il rumore di una banda tranquilla fuori dalla galleria, e questo è il ritorno per un'immagine che c'è appena.
+
+settings-controls-cw-keeps-the-fine-grid = In CW il clic usa la griglia da 10 Hz qualunque sia questo valore: un segnale CW è più stretto di quanto una griglia pensata per la voce possa centrare.
+
+settings-servers-decoded-cw-udp = CW decodificato via UDP
+
+settings-servers-decoded-cw-udp-host-hint = 127.0.0.1 raggiunge i programmi su questo computer; un indirizzo della rete locale o l'indirizzo di broadcast di questa sottorete raggiunge gli altri.
+
+settings-servers-decoded-cw-udp-port-hint = 9998 per impostazione predefinita
+
+windows-clear = CANCELLA
+
+windows-clear-sure = SICURO?
+
+windows-clear-hint = Cancella tutti i canali di memoria. Clicca due volte; le cartelle restano.
+
+navtex-copies = { $direct } buoni · { $repaired } riparati · { $lost } persi
+
+aircraft-label-selected-altitude = Quota selezionata
+
+aircraft-label-selected-heading = Prua selezionata
+
+aircraft-label-qnh = QNH
+
+aircraft-label-airspeed = Velocità aria
+
+aircraft-label-heading = Prua
+
+aircraft-label-autopilot = Pilota automatico
+
+aircraft-label-adsb-version = Versione ADS-B
+
+aircraft-label-accuracy = Precisione
+
+aircraft-autopilot-off = nessuna modalità inserita
+aircraft-track-kml = Salva traccia (KML)
+
+aircraft-track-kml-hover = Salva le posizioni che la stazione ha conservato per questo aeromobile come traccia KML per Google Earth, con ora e quota. Un lungo silenzio interrompe la linea.
+
+aircraft-track-kml-saved = { $name } salvato.
+
+topbar-changed-cw-peak = picco CW
+
+topbar-caption-cw-peak = Picco CW
+
+topbar-apf-width = larghezza
+
+topbar-apf-gain = esaltazione
+
+topbar-apf-off-hover = Filtro di picco CW (APF) — solleva il segnale alla nota CW sopra il rumore e le stazioni vicine. Clicca per aprire
+
+topbar-apf-on-hover = Filtro di picco CW: largo { $width } Hz, solleva la nota di { $gain } dB. Clicca per le impostazioni
+
+topbar-apf-hint = Centrato sulla nota CW e la segue. Prima dell'AGC; i decodificatori sentono ancora il segnale così come è arrivato.
+
+topbar-apf-rig-audio-hover = Filtro di picco CW — non su questa radio: ciò che senti è l'audio dell'apparato stesso, e il filtro agisce sull'audio demodulato qui
+
+sondemap-no-sonde-yet = Nessuna radiosonda ricevuta finora
+
+aircraft-mode-sonde-hover = Radiosonde (RS41, 400–406 MHz) — palloni meteorologici, con la loro traiettoria
+
+sonde-decoding = DECODIFICA
+
+sonde-decoding-off = DECODIFICATORE SPENTO
+
+sonde-count = Sonde: { $n }
+
+sonde-frames = Frame: { $n }
+
+sonde-channel = Canale
+
+sonde-channel-hover = La frequenza della sonda da ascoltare (400–406 MHz). Anche la radio si sintonizza lì, così il canale è dentro la finestra.
+
+sonde-off-note = Il decodificatore di radiosonde è spento. Premere SONDE per avviarlo.
+
+sonde-col-serial = Sonda
+
+sonde-col-alt = Quota
+
+sonde-col-climb = Salita
+
+sonde-col-speed = Velocità
+
+sonde-col-battery = Batteria
+
+sonde-col-heard = Ricevuta
+
+sonde-scan = Scansione
+
+sonde-scan-hover = Cerca sonde in tutta la finestra di campionamento e ne decodifica fino a quattro insieme, invece di ascoltare un solo canale. La finestra deve coprirle: il campo Canale centra la radio.
+settings-audio-radio-out-level = Livello mixer TX
+
+settings-audio-radio-out-level-hint = Livello di riproduzione ALSA del dispositivo di uscita audio del radio. Alzalo per un rig USB (SS9900v) per far scattare il suo VOX. Solo Linux.
+
+settings-audio-radio-in-level = Livello mixer RX
+
+settings-audio-radio-in-level-hint = Livello di cattura ALSA del dispositivo di ingresso audio del radio. Solo Linux.
+sonde-online = Online (SondeHub)
+
+sonde-online-hover = Mostra anche le sonde ricevute da altre stazioni, dall'elenco pubblico di SondeHub. Solo lettura: vengono inviati il locatore arrotondato a 0,1° e un raggio di 400 km; non viene caricato nulla. Disattivato finché non lo attiva.
+
+sonde-online-count = { $n } online
+
+sonde-online-no-grid = Imposti il suo locatore nella configurazione dei modi digitali per vedere le sonde online.
+
+sonde-online-failed = SondeHub non ha risposto.
+sonde-export = Esporta il volo
+
+sonde-export-kml-hover = Salva il volo di questa sonda come traccia KML (Google Earth): ora, longitudine, latitudine, quota in metri
+
+sonde-export-csv-hover = Salva il volo di questa sonda come tabella CSV per un foglio di calcolo: ora, latitudine, longitudine, quota in metri
+
+sonde-export-none = Nessuna posizione ancora conservata per questa sonda.
+
+sonde-col-temp = Temp.
+
+sonde-col-humidity = UmiditÃ 
+
+sonde-col-pressure = Pressione
+
+settings-net-broadcast-import-needs-station = Collegarsi a una stazione per importare.
+
+
+sonde-online-why-signin = La stazione richiede prima l'accesso.
+
+sonde-online-why-busy = La stazione interroga già SondeHub il più spesso possibile. Riprovi tra un minuto.
+
+sonde-online-why-upstream = La stazione non è riuscita a raggiungere SondeHub.
+
+sonde-online-why-unreadable = La risposta non era un elenco di sonde.
+
+sonde-online-why-no-station = Nessuna stazione da interrogare, e questa pagina non può raggiungere SondeHub da sola.
+
+sonde-online-why-http = Risposta: HTTP { $n }.
+settings-general-band-plan = Piano bande
+
+settings-general-band-plan-built-in = IARU integrato
+
+settings-general-band-plan-germany-nrw = Germania (NRW, SWL)
+
+settings-general-band-plan-own = Proprio della stazione
+
+settings-general-band-plan-hint = Scegli un piano bande fornito. Sostituisce bandplan.json; le tabelle IARU integrate restano il valore predefinito.
+
+sonde-card-source = Origine
+
+sonde-card-source-radio = Questa radio
+
+sonde-card-source-hub = SondeHub (sentita da un'altra stazione)
+
+sonde-card-model = Modello
+
+sonde-card-maker = Costruttore
+
+sonde-card-variant = Variante
+
+sonde-card-position = Posizione
+
+sonde-card-from-you = Da lei
+
+sonde-card-heading = Rotta
+
+sonde-card-satellites = Satelliti
+
+sonde-card-snr = Rapporto segnale/rumore
+
+sonde-card-station = Sentita da
+
+sonde-card-station-position = Posizione della stazione
+
+sonde-card-antenna = Antenna
+
+sonde-card-software = Software
+
+sonde-card-frames = Frame ricevuti
+
+sonde-card-open = Apri su { $site }
+
+sonde-card-close = Chiudi
+
+aircraft-mode-vor-hover = Leggere il radiofaro VOR su cui è sintonizzata la radio: radiale e identificativo Morse
+
+vor-audio-front = Questo ricevitore fornisce audio demodulato; la lettura VOR richiede il flusso I/Q grezzo.
+
+vor-outside-window = Il canale sintonizzato è fuori dalla banda fornita dal ricevitore. Centrare il ricevitore su di esso.
+
+vor-not-in-band = Sintonizzare un radiofaro VOR (108,00–117,95 MHz) per leggerne la radiale.
+
+vor-locked = AGGANCIATO
+
+vor-no-lock = NON AGGANCIATO
+
+vor-no-lock-hover = Il segnale variabile a 30 Hz o il riferimento a 9960 Hz manca o è troppo debole. Un localizzatore ILS in questa banda non si aggancia mai.
+
+vor-ident-heard = Identificativo ascoltato: { $ident }
+
+vor-ident-waiting = In ascolto dell'identificativo (trasmesso circa ogni 10 s)…
+
+vor-charted = In carta: { $ident } — { $name }
+
+vor-var-depth = AM a 30 Hz: { $pct } % della portante
+
+vor-ref-depth = FM a 9960 Hz: { $pct } % della portante, deviazione ±{ $dev } Hz
+
+vor-caveat = La radiale è la direzione del ricevitore rispetto al radiofaro, nel nord magnetico del radiofaro stesso. Non per la navigazione.
+
+vor-nearby = VOR più vicini alla stazione
+
+vor-no-grid = Inserire il locator nelle impostazioni dei modi digitali per elencare i VOR più vicini.
+
+vor-tune-hover = Sintonizzare questo VOR in AM
+
+tx-bands-power-hint = La potenza massima su questa banda con il Drive al massimo, in watt. Lasciare — se non la conoscete.
+
+tx-bands-power-note = Facoltativo. Una radio senza wattmetro usa questi valori per mostrare la potenza di trasmissione in watt sull'S-meter; senza, mostra l'impostazione Drive in percentuale.

@@ -821,7 +821,7 @@ settings-servers-t-127-0-0-1-reaches-2 = 127.0.0.1 bu makinedeki istemcilere ula
 settings-servers-t-12060-port-n1mm-s-documentation = 12060, N1MM'nin belgelerinin önerdiği bağlantı noktasıdır
 settings-servers-station-name = İstasyon adı
 settings-servers-what-n1mm-calls-stationname-name = N1MM'nin StationName dediği şey: paketi gönderen bilgisayarın adı. Günlükleyiciler, bir işletim konumunu diğerinden ayırt etmek için bunu gösterir.
-settings-servers-cw-panel-s-copy-plain = CW panelinin kopyası düz metin olarak, oturduğu her parça için bir UDP datagramı — bir istasyon denetleyicisi, bir günlükleyicinin CW penceresi ya da bir betik için. Protokol yoktur: bir dinleyici, gelenleri sadece ekler (nc -ul 9999 deneyin). Yalnızca oturmuş metin gönderilir; çözücünün hâlâ düzeltmekte olduğu kuyruk asla gönderilmez. Her radyonun kendi anahtarı vardır.
+settings-servers-cw-panel-s-copy-plain = CW panelinin kopyası düz metin olarak, oturduğu her parça için bir UDP datagramı — bir istasyon denetleyicisi, bir günlükleyicinin CW penceresi ya da bir betik için. Protokol yoktur: bir dinleyici, gelenleri sadece ekler (nc -ul 9998 deneyin). Yalnızca oturmuş metin gönderilir; çözücünün hâlâ düzeltmekte olduğu kuyruk asla gönderilmez. Her radyonun kendi anahtarı vardır.
 settings-servers-apply = {" "}UYGULA{" "}
 settings-servers-persist-re-open-broadcast-sockets = Kaydet ve yayın soketlerini (yeniden) aç
 settings-servers-hamlib-rigctld-server = Hamlib rigctld sunucusu
@@ -2756,10 +2756,6 @@ setup-fox-signals = Fox sinyalleri
 setup-once = {" "}bir kerede
 setup-simultaneous-transmissions-spaced-60-hz = Birbirinden 60 Hz aralıklı eş zamanlı yayınlar. Verici gücünü paylaşırlar, bu yüzden daha fazla sinyal her birini daha zayıf yapar.
 setup-tx-audio = TX sesi
-
-    This level belongs to this mode alone. A mode you have never set starts from the FM figure, and the sideband modes start from their own — so a deviation set for 1200 baud never lands on FT8.
-
-    This level belongs to this mode alone: FT8, RTTY, PSK and MCW each keep their own, because they do not load a modulator the same way. The same rail is on the transmit strip, where you can reach it while you are transmitting.
 setup-deviation-fm = FM'de sapma
 setup-drive-ssb = SSB'de sürüş
 setup-grid = Lokatör
@@ -2843,8 +2839,6 @@ sstv-auto = Otomatik
 sstv-signal = Sinyal
 sstv-station-sending-mode-sdroxide-does = Bir istasyon, sdroxide'ın sahip olmadığı bir modda yayın yapıyor. Sinyal ve ayar iyi — bunun için yalnızca bir çözücü yok. Sizin tarafınızda düzeltilecek bir şey yok.
 sstv-listening = dinleniyor…
-sstv-restart-rx = Alımı yeniden başlat
-sstv-abandon-picture-being-received-listen = Alınmakta olan resmi bırakın ve bir sonraki başlığı dinleyin. Yanlış modda çözülmeye başlayan bir yayın için — aksi halde alıcı, o mod bitene dek bağlı kalır.
 sstv-callsign-last-station-sent-fsk = Son istasyonun resminden sonra bir FSK kimliği olarak gönderdiği çağrı işareti.
 sstv-tx-slant = YAYIN eğimi
 sstv-transmit-clock-trim-ppm-remove = Uzak uçtaki çözücüdeki eğimi gidermek için yayın saat ayarı (ppm)
@@ -3232,7 +3226,7 @@ wefax-finished-charts-collect-here = Bitmiş grafikler burada toplanır.
 wefax-delete-chart = Bu grafiği sil
 wefax-loading = yükleniyor…
 wefax-stations = İSTASYONLAR
-wefax-broadcast-radiofax-schedules-picking-one = Yayın radyofaks programları — birini seçmek skalayı ayarlar
+wefax-broadcast-radiofax-schedules-picking-one = Yayın radyofaks programları — birini seçmek skalayı ayarlar ve satır hızını ayarlar
 wefax-frequencies-are-published-carrier-dial = Frekanslar yayımlanmış taşıyıcılardır; skala bunun 1,9 kHz altına gider ve bu sizin için yapılır. Programlar değişir ve istasyonlar kapanır — bunu bir zaman çizelgesi değil, aramaya nereden başlayacağınız olarak görün.
 wefax-delete-chart-store = Bu grafiği depodan sil
 wefax-newer = ◀ DAHA YENİ
@@ -3515,7 +3509,6 @@ qo100-write-converter-lnb-offset-puts = Tıkladığınız yerdeki işareti 10489
 qo100-write-converter-lnb-offset-puts-2 = İzleyicinin tahminini 10489,750 MHz'e koyan dönüştürücü/LNB kaymasını yazın ve alıcıyı yeniden açın — Ayarlar ▸ Radyo ▸ Uygula'nın yaptığı aynı kısa kesinti
 qo100-waiting-second-crc-valid-frame = Bunu yazmayı önermeden önce CRC'si geçerli ikinci bir çerçeve bekleniyor — tek bir kilit bir tesadüfi eşleşme olabilir
 qo100-write-corrected-converter-lnb-offset = Düzeltilmiş dönüştürücü/LNB kaymasını yazın ve alıcıyı yeniden açın — kısa bir kesinti, Ayarlar ▸ Radyo ▸ Uygula'nın yaptığıyla aynı
-qo100-decoder-runs-receiving-station-readout = çözücü, alan istasyonda çalışır — okuması uzak istemcilere gönderilmez
 qo100-starting = başlatılıyor…
 qo100-searching-first-window-fills-after = aranıyor — ilk pencere yaklaşık 24 sn sonra dolar, sonra tekrarlanır
 
@@ -4030,7 +4023,7 @@ navtex-character-phase-locked-signal-being = Karakter fazı kilitli — bir siny
 navtex-characters-whose-first-copy-was = İlk kopyası bozuk olan ve beş yuva sonra tekrardan alınan karakterler ve ikisi de bozuk olanlar. Bir NAVTEX karakteri iki kez gönderilir; hata düzeltmesinin tamamı budur.
 navtex-swap-mark-space-tones-signal = Diğer yan bantta alınan bir sinyal için işaret ve boşluk tonlarını değiştirin. Kapalıysa kanal frekansında üst yan banttır; hizmet için yayımlanmış her ayar talimatının dediği budur.
 navtex-starting-navtex-receiver = NAVTEX alıcısı başlatılıyor…
-navtex-nothing-yet-station-transmits-ten = Henüz hiçbir şey yok — bir istasyon dört saatte bir on dakika yayın yapar
+navtex-nothing-yet-station-transmits-ten = Henüz hiçbir şey yok — istasyonlar belirli zaman dilimlerinde yayın yapar, bazıları bir uyarı olduğunda
 navtex-cut-short = kısaltıldı
 navtex-message = İLETİ
 navtex-time-day-stated-message-utc = İletide belirtilen günün saati (UTC): yalnızca gösterim
@@ -4630,7 +4623,6 @@ macros-most = { $value } en fazlası
 
 ## navtex: messages with values (src/app/panels/navtex.rs)
 
-navtex-repaired-lost = { $repaired } onarıldı · { $lost } kayıp
 navtex-characters-lost = { $lost } karakter kayıp
 
 ## packet: messages with values (src/app/panels/packet.rs)
@@ -5396,17 +5388,6 @@ navtex-hunting-hint =
 
 navtex-sensitivity-hint =
     Hassasiyet — çözücünün bir sinyale ne kadar kolay kilitlenip onu ne kadar iyi tuttuğu.
-navtex-loss-limit-hint =
-    Senkronizasyon bırakılmadan önce iki kopyanın da okunamadığı ardışık aralık sayısı.
-navtex-disagree-limit-hint =
-    Senkronizasyon bırakılmadan önce iki kopyanın da çözülüp birbiriyle çeliştiği ardışık aralık sayısı.
-
-    Otomatik, referans eşiklerini (0) kullanır; bu, sürümle gelen varsayılan davranıştır.
-
-    + daha zayıf veya daha gürültülü bir sinyali kabul eder; − senkronizasyonu ilan etmeden önce daha temiz bir sinyal bekler, gürültünün karakter olarak okunmasını engelleyen de budur.
-
-    Ses seviyesi değil: NAVTEX bir FSK sistemidir, gri tonlar sinyalin gücünden değil, tonlardan gelir.
-
 navtex-auto-hint = Referans eşiklere (0) döner. Etkinken vurgulanır.
 
 navtex-tune-dial-usb-below-channel = Kadranı buraya ayarlayın (USB, kanalın 1.710 kHz altı).
@@ -5787,26 +5768,9 @@ wefax-centre = ORTALA
 
 wefax-centre-hint = Alt taşıyıcı yeniden 1900 Hz'e otursun diye kadranı { $sign }{ $off } Hz kaydırın — alıcı { $off } Hz kaymış durumda, haritayı beyaz bir sayfaya çeviren de budur.
 
-wefax-sensitivity-hint =
-    Hassasiyet — çözücünün bir haritayı ne kadar kolay başlatıp sürdürdüğü.
-
-    Otomatik, haritanın kendi fazlama sinyalinden ölçülen eşikleri kullanır; bu, referans 0'dır.
-
-    + daha zayıf, soluk veya gürültülü haritaları kabul eder; − başlamadan önce temiz bir sinyal bekler.
-
-    Ses düzeyi ve kontrast değildir: bir faks frekans modülasyonludur, gri tonlar sinyalin gücünden değil 1500 / 2300 Hz tonlarından gelir.
-
-wefax-auto-hint = Referans eşiklere (0) döner ve çözücünün kendi ölçümlerini yönetimde bırakır. Etkinken vurgulanır.
-
 wefax-auto-start-hint = 300 Hz (IOC 576) veya 675 Hz başlangıç tonu duyulduğunda ya da ton bir fadingde veya bir taşıyıcının altında kaybolmuşsa fazlama sinyalinin birkaç saniyesi geldiğinde bir harita başlat — ve sonraki iletim geldiğinde, bir durdurma tonu önce gelmiş olsun olmasın, süren haritayı bitirip yenisini fazla. Kanaldaki bir taşıyıcı hiçbir şey başlatmaz.
 
 wefax-fit = SIĞDIR
-
-wefax-rotate-180 = 180° ÇEVİR
-
-wefax-rotate-hint = Ekrandaki haritayı 180° çevir — baş aşağı gelmiş bir resim için. Gördüğünüz resmi çevirir; çevirmeyi korumak için sonra kaydedin.
-
-wefax-rotate-unavailable-hint = Ekrandaki haritayı 180° çevir. Harita tamamlandıktan sonra kullanılabilir — hâlâ gelmekte olan bir resmi çevirmek onu bozar.
 
 wefax-save-chart-hint = Ekrandaki haritayı, gelmiş olduğu kadarıyla bu bilgisayara kaydet
 
@@ -7930,11 +7894,7 @@ sstv-keep-dial-off-hint = Kapalı: SSTV seçmek, bir tanesinden 3 kHz'den fazla 
 
 sstv-clear-rx = Rx'i temizle
 
-sstv-clear-rx-hint = CANLI görünümde o an gösterilen resmi temizler. Çözücü çalışmaya devam eder — süren bir resmi bırakıp bir sonraki başlığı dinlemek için RX'i Yeniden Başlat'ı kullanın.
-
-sstv-sensitivity-hint = SSTV çözücüsüne verilen sinyal seviyesini ayarlar. 0 = geçerli otomatik seviye (Auto). Negatif değerler zayıflatır, pozitif değerler güçlendirir. Otomatik seviyeye dönmek için Auto'ya tıklayın.
-
-sstv-auto-level-hint = Otomatik seviyeye (referans 0) döner ve elle ayarı devre dışı bırakır. Etkinken vurgulanır.
+sstv-clear-rx-hint = Resmi atar — ister tamamlanmış ister yarım çizilmiş olsun — ve bir sonraki başlığı bekler.
 
 sstv-audio-present-no-header = ses var · henüz SSTV başlığı yok
 
@@ -8919,7 +8879,6 @@ sessionqso-include-cw = CW'yi dahil et
 
 decodes-live-log = CANLI GÜNLÜK
 
-decodes-setup = ⚙ KURULUM
 
 schedule-colour-all = Renk
 
@@ -8967,7 +8926,6 @@ tx-bands-notice-new = Yayın tüm bantlarda kapalı. Bu telsizin yayın yaptığ
 
 tx-bands-notice-carried = Verici bantlarınız önceki sürümden aktarıldı. Bunları kontrol edip bir kez onaylayana kadar yayın engelli kalır. Telsize zarar verme riski nedeniyle her seçeneği dikkatle kontrol edin.
 
-tx-bands-ptt-off = Bu bant için yayın kapalı veya verici bantları henüz onaylanmadı (Ayarlar → Telsiz → Verici bantları).
 
 adsbmap-surface-asphalt = asfalt
 
@@ -9033,3 +8991,305 @@ schedule-col-site = Yer
 schedule-col-local = Yerel
 
 tx-bands-off = { $band } bandında yayın kapalı: bu banda ayarlarınızda izin verilmiyor, dolayısıyla vericiniz bu bandda yayın yapmaya uygun değil. (Oturum başına en çok { $max } kez gösterilir.)
+
+tx-off-band = VERİCİ YASAK — { $freq } MHz ({ $band }) doğrulanmış bir verici bandı değil. Ayarlar → Radyo → Verici bantları bölümünde işaretleyip doğrulayın.
+
+tx-off-unconfirmed = VERİCİ YASAK — bu telsizin verici bantları henüz doğrulanmadı. Ayarlar → Radyo → Verici bantları bölümünde kontrol edip onaylayın.
+
+aircraft-hover-lookup-retry = yanıt yok — { $s } sn sonra yeniden denenecek
+
+adsbmap-airport-navaids-head = Sahadaki telsiz yardımcıları
+
+adsbmap-airport-no-freq = Bu havalimanı için yayımlanmış frekans yok
+
+topbar-preset-right-click = Bu ön ayarı değiştirmek için sağ tıklayın
+
+topbar-preset-edit = ÖN AYARI DÜZENLE
+
+topbar-preset-label = Etiket
+
+topbar-preset-label-hint = Düğmede yazan metin. En fazla 8 karakter.
+
+topbar-preset-lo = Alt
+
+topbar-preset-hi = Üst
+
+topbar-preset-use-current = Geçerliyi kullan
+
+topbar-preset-use-current-hint = Alıcının şu anki filtre kenarlarını al
+
+topbar-preset-save = Kaydet
+
+topbar-preset-reset = Sıfırla
+
+topbar-preset-reset-hint = Bu modun yerleşik ön ayarını geri yükle
+
+topbar-preset-cancel = İptal
+wefax-schedule = PROGRAM
+wefax-schedule-hint = Tarayıcıda { $station } istasyonunun yayımladığı programı açar — haritalar ve UTC saatleri.
+
+tx-bands-check-again = YENİDEN
+
+tx-bands-check-again-hint = Onayı geri alır, liste yeniden kontrol edilebilir. Bir bandı değiştirmek bunu kendiliğinden yapar.
+
+settings-radio-hpsdr-diversity = ADC 2'de ikinci anten (diversity)
+
+settings-radio-hpsdr-diversity-hint = Kartın iki ADC'sini eşzamanlı bir çift olarak aktarır: ilk anten ADC 1'de, ikinci anten ADC 2'de. Cancel yerel bir gürültü kaynağını söndürür, Combine sönümlenmeleri doldurur. Yazılımı Diversity sunan bir Protocol 2 kartı (örneğin v0.7.0'dan itibaren TRX-DUO) ve DDC 1 gerekir. DDC 2 bu durumda ikinci antendir ve ayrı bir telsiz olamaz. Apply ile geçerli olur.
+topbar-bw-hint-title = Filtreyi ayarla ve kaydet
+
+topbar-bw-hint-body = Filtre ayarlarını açmak için tıklayın. Bir ön ayarı değiştirmek için sağ tıklayın; geçerli geçirme bandını kendi belleğinize kaydetmek için M+ düğmesine tıklayın.
+
+topbar-preset-memory-hint = Boş bellek: geçerli geçirme bandını buraya kaydetmek için tıklayın, elle girmek için sağ tıklayın
+
+settings-dyndns = DİNAMİK DNS
+
+settings-dyndns-hint = Sağlayıcının güncelleme adresi, jetonuyla birlikte. Boş bırakmak kapalı demektir: hiçbir şey gönderilmez ve program olduğu gibi kalır. Adres gizlidir ve asla günlüğe yazılmaz.
+
+settings-dyndns-address = Adres
+
+settings-dyndns-every = Her
+
+settings-dyndns-last = Son güncelleme { $when }: { $answer }
+
+settings-dyndns-off = Kapalı — adres yok, hiçbir şey gönderilmez.
+
+settings-dyndns-waiting = İlk yanıt bekleniyor…
+
+settings-dyndns-token-note = Adres jetonunuzu taşır: net.json içinde açık olarak saklanır ve bu istasyona bağlı her ekrana gönderilir. Hiçbir zaman günlüğe yazılmaz.
+
+publicsdr-mine = BENİM
+
+publicsdr-mine-hint = Yalnızca yıldızladığınız alıcılar
+
+publicsdr-mine-empty = Henüz yıldız yok — bir satırdaki ☆ o alıcıyı burada tutar.
+
+publicsdr-star-receiver = Bu alıcıyı BENİM içinde tut
+
+publicsdr-unstar-receiver = Bu alıcıyı BENİM içinden çıkar
+
+
+sstv-sync-pulses = SENK PULSLARI
+
+sstv-sync-pulses-hint = Alıcının VIS başlığı olmayan bir görüntüyü çizmeden önce kaç senkron puls isteyeceği: fazlası gürültülü bantta daha kararlı, azı sürmekte olan bir yayını daha erken yakalar. Kilit her zaman en yeni pulsta başlar, yani görüntü hiçbir şekilde kaybolmaz.
+
+sstv-not-saved-not-a-picture = Son görüntü kaydedilmedi: gürültüydü, görüntü değil.
+
+sstv-not-saved-no-picture = Son görüntü kaydedilmedi: sinyalde görüntü yoktu.
+
+sstv-save-all = TÜMÜNÜ KAYDET
+
+sstv-save-all-hint = Alıcının gürültü sayacağı dahil her tamamlanmış görüntüyü kaydet. Varsayılan olarak kapalı: filtre sessiz bir bandın gürültüsünü galeriden uzak tutar, bu da zar zor gelen bir görüntü için geri dönüş yoludur.
+
+settings-controls-cw-keeps-the-fine-grid = CW'de bu ayar ne olursa olsun tıklama 10 Hz ızgarasına oturur: bir CW sinyali, ses için yapılmış bir ızgaranın isabet edebileceğinden dardır.
+
+settings-servers-decoded-cw-udp = UDP üzerinden çözülmüş CW
+
+settings-servers-decoded-cw-udp-host-hint = 127.0.0.1 bu makinedeki programlara ulaşır; bir yerel ağ adresi veya bu alt ağın yayın adresi diğerlerine ulaşır.
+
+settings-servers-decoded-cw-udp-port-hint = Varsayılan 9998
+
+windows-clear = TEMİZLE
+
+windows-clear-sure = EMİN MİSİN?
+
+windows-clear-hint = Tüm hafıza kanallarını sil. İki kez tıkla; klasörler kalır.
+
+navtex-copies = { $direct } doğru · { $repaired } onarılan · { $lost } kayıp
+
+aircraft-label-selected-altitude = Seçilen irtifa
+
+aircraft-label-selected-heading = Seçilen yön
+
+aircraft-label-qnh = QNH
+
+aircraft-label-airspeed = Hava hızı
+
+aircraft-label-heading = Yön
+
+aircraft-label-autopilot = Otopilot
+
+aircraft-label-adsb-version = ADS-B sürümü
+
+aircraft-label-accuracy = Doğruluk
+
+aircraft-autopilot-off = hiçbir mod devrede değil
+aircraft-track-kml = İzi kaydet (KML)
+
+aircraft-track-kml-hover = İstasyonun bu uçak için sakladığı konumları, zaman ve irtifa ile Google Earth için KML izi olarak kaydeder. Uzun bir sessizlik çizgiyi keser.
+
+aircraft-track-kml-saved = { $name } kaydedildi.
+
+topbar-changed-cw-peak = CW tepe
+
+topbar-caption-cw-peak = CW tepe
+
+topbar-apf-width = genişlik
+
+topbar-apf-gain = yükseltme
+
+topbar-apf-off-hover = CW tepe filtresi (APF) — CW tonundaki sinyali gürültünün ve komşularının üstüne çıkarır. Açmak için tıklayın
+
+topbar-apf-on-hover = CW tepe filtresi: { $width } Hz genişliğinde, tonu { $gain } dB yükseltiyor. Ayarları için tıklayın
+
+topbar-apf-hint = CW tonuna ortalanır ve onu izler. AGC'den önce; kod çözücüler sinyali geldiği gibi duymaya devam eder.
+
+topbar-apf-rig-audio-hover = CW tepe filtresi — bu telsizde yok: duyduğunuz cihazın kendi sesi, filtre ise burada demodüle edilen ses üzerinde çalışır
+
+sondemap-no-sonde-yet = Henüz radyosonda alınmadı
+
+aircraft-mode-sonde-hover = Radyosondalar (RS41, 400–406 MHz) — hava balonları, uçuş izleriyle
+
+sonde-decoding = ÇÖZÜLÜYOR
+
+sonde-decoding-off = ÇÖZÜCÜ KAPALI
+
+sonde-count = Sondalar: { $n }
+
+sonde-frames = Çerçeve: { $n }
+
+sonde-channel = Kanal
+
+sonde-channel-hover = Dinlenecek sonda frekansı (400–406 MHz). Kanal pencerede kalsın diye telsiz de oraya ayarlanır.
+
+sonde-off-note = Radyosonda çözücüsü kapalı. Başlatmak için SONDE'a basın.
+
+sonde-col-serial = Sonda
+
+sonde-col-alt = Yükseklik
+
+sonde-col-climb = Tırmanış
+
+sonde-col-speed = Hız
+
+sonde-col-battery = Pil
+
+sonde-col-heard = Alındı
+
+sonde-scan = Tara
+
+sonde-scan-hover = Tek bir kanalı dinlemek yerine tüm örnekleme penceresinde sonda arar ve aynı anda dörde kadarını çözer. Pencerenin onları kapsaması gerekir: Kanal alanı telsizi ortalar.
+settings-audio-radio-out-level = TX mikser seviyesi
+
+settings-audio-radio-out-level-hint = Radionun ses cikis cihazinin ALSA oynatma seviyesi. VOX'un tetiklenmesi icin USB rig (SS9900v) icin yukseltin. Sadece Linux.
+
+settings-audio-radio-in-level = RX mikser seviyesi
+
+settings-audio-radio-in-level-hint = Radionun ses giris cihazinin ALSA yakalama seviyesi. Sadece Linux.
+sonde-online = Çevrimiçi (SondeHub)
+
+sonde-online-hover = Diğer istasyonların duyduğu sondaları da SondeHub'ın herkese açık listesinden gösterir. Yalnızca okur: 0,1°'ye yuvarlanmış konumunuz ve 400 km yarıçap gönderilir; hiçbir şey yüklenmez. Siz açana kadar kapalıdır.
+
+sonde-online-count = { $n } çevrimiçi
+
+sonde-online-no-grid = Çevrimiçi sondaları görmek için sayısal modlar ayarında konum belirleyicinizi girin.
+
+sonde-online-failed = SondeHub yanıt vermedi.
+sonde-export = Uçuşu dışa aktar
+
+sonde-export-kml-hover = Bu sondanın uçuşunu KML izi olarak kaydet (Google Earth): zaman, boylam, enlem, metre cinsinden yükseklik
+
+sonde-export-csv-hover = Bu sondanın uçuşunu elektronik tablo için CSV olarak kaydet: zaman, enlem, boylam, metre cinsinden yükseklik
+
+sonde-export-none = Bu sonda için henüz kayıtlı konum yok.
+
+sonde-col-temp = SÄ±c.
+
+sonde-col-humidity = Nem
+
+sonde-col-pressure = BasÄ±nÃ§
+
+settings-net-broadcast-import-needs-station = İçe aktarmak için bir istasyona bağlanın.
+
+
+sonde-online-why-signin = İstasyon önce oturum açılmasını istiyor.
+
+sonde-online-why-busy = İstasyon SondeHub'ı zaten izin verilen sıklıkta sorguluyor. Bir dakika sonra yeniden deneyin.
+
+sonde-online-why-upstream = İstasyon SondeHub'a ulaşamadı.
+
+sonde-online-why-unreadable = Yanıt bir sonda listesi değildi.
+
+sonde-online-why-no-station = Sorulacak istasyon yok ve bu sayfa SondeHub'a kendisi ulaşamıyor.
+
+sonde-online-why-http = Yanıt: HTTP { $n }.
+settings-general-band-plan = Bant planı
+
+settings-general-band-plan-built-in = Yerleşik IARU
+
+settings-general-band-plan-germany-nrw = Almanya (NRW, SWL)
+
+settings-general-band-plan-own = İstasyonun kendi
+
+settings-general-band-plan-hint = Birlikte gelen bir bant planı seçin. bandplan.json dosyasını değiştirir; yerleşik IARU tabloları varsayılan olarak kalır.
+
+sonde-card-source = Kaynak
+
+sonde-card-source-radio = Bu telsiz
+
+sonde-card-source-hub = SondeHub (başka bir istasyon duydu)
+
+sonde-card-model = Model
+
+sonde-card-maker = Üretici
+
+sonde-card-variant = Varyant
+
+sonde-card-position = Konum
+
+sonde-card-from-you = Sizden
+
+sonde-card-heading = Yön
+
+sonde-card-satellites = Uydular
+
+sonde-card-snr = Sinyal/gürültü oranı
+
+sonde-card-station = Dinleyen
+
+sonde-card-station-position = İstasyon konumu
+
+sonde-card-antenna = Anten
+
+sonde-card-software = Yazılım
+
+sonde-card-frames = Alınan çerçeve
+
+sonde-card-open = { $site } sitesinde aç
+
+sonde-card-close = Kapat
+
+aircraft-mode-vor-hover = Radyonun ayarlı olduğu VOR yer istasyonunu oku: radyali ve Mors tanıtımı
+
+vor-audio-front = Bu alıcı demodüle edilmiş ses verir; VOR okuması ham I/Q akışını gerektirir.
+
+vor-outside-window = Ayarlanan kanal, alıcının verdiği aralığın dışında. Alıcıyı bu kanala ortalayın.
+
+vor-not-in-band = Radyalini okumak için bir VOR istasyonuna (108,00–117,95 MHz) ayarlayın.
+
+vor-locked = KİLİTLİ
+
+vor-no-lock = KİLİT YOK
+
+vor-no-lock-hover = 30 Hz değişken sinyal ya da 9960 Hz referans yok veya çok zayıf. Bu banttaki bir ILS lokalizeri hiçbir zaman kilitlenmez.
+
+vor-ident-heard = Duyulan tanıtım: { $ident }
+
+vor-ident-waiting = Tanıtım dinleniyor (yaklaşık 10 sn'de bir gönderilir)…
+
+vor-charted = Haritada: { $ident } — { $name }
+
+vor-var-depth = 30 Hz AM: taşıyıcının % { $pct }'si
+
+vor-ref-depth = 9960 Hz FM: taşıyıcının % { $pct }'si, sapma ±{ $dev } Hz
+
+vor-caveat = Radyal, alıcının istasyondan itibaren yönüdür ve istasyonun kendi manyetik kuzeyine göredir. Seyrüsefer için değildir.
+
+vor-nearby = İstasyonunuza en yakın VOR'lar
+
+vor-no-grid = En yakın VOR'ları listelemek için sayısal mod ayarlarına Maidenhead locator'unuzu girin.
+
+vor-tune-hover = Bu VOR'u AM'de ayarla
+
+tx-bands-power-hint = Drive en üstteyken bu bantta elde edilen en yüksek güç, watt cinsinden. Bilmiyorsanız — olarak bırakın.
+
+tx-bands-power-note = İsteğe bağlı. Güç ölçeri olmayan bir telsiz, S-metrede iletim gücünü watt olarak göstermek için bu değerleri kullanır; yoksa Drive ayarını yüzde olarak gösterir.

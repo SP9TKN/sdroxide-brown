@@ -43,6 +43,9 @@ mod fst4;
 mod geo;
 mod hd;
 mod hfdl;
+mod sonde;
+pub mod sonde_export;
+pub mod sonde_online;
 mod ibp;
 mod input;
 mod ism;
@@ -95,6 +98,7 @@ mod tone;
 mod ui;
 mod uvpacket;
 mod vdl2;
+mod vor;
 mod voice;
 mod wavelog;
 mod wefax;
@@ -106,7 +110,8 @@ pub use access::{AUTH_BUSY, AUTH_REFUSED, AuthPhase, RemoteAccess, RemoteServer,
 pub use adsb::{
     ADSB_DROP_LIST_S, ADSB_DROP_MAP_S, ADSB_FREQ_HZ, ADSB_GOOD_RATE_HZ, ADSB_HISTORY_POINTS,
     ADSB_MAX_AIRCRAFT, ADSB_MAX_RATE_HZ, ADSB_MIN_RATE_HZ, ADSB_TRACK_MAX, ADSB_VECTOR_MINUTES,
-    AdsbAircraft, AdsbSettings, AdsbSource, AdsbStatus, AirUnits, local_secs_of_day, utc_label,
+    AdsbAircraft, AdsbSettings, AdsbSource, AdsbStatus, AirUnits, NAV_ALT_HOLD, NAV_APPROACH,
+    NAV_AUTOPILOT, NAV_LNAV, NAV_VNAV, local_secs_of_day, nav_mode_names, utc_label,
 };
 pub use ais::{
     AIS_ALL_CHANNELS, AIS_BIT_RATE, AIS_CHANNEL_A_HZ, AIS_CHANNEL_B_HZ, AIS_CHANNEL_SPACING_HZ,
@@ -210,6 +215,11 @@ pub use geo::{
     grid4, latlon_to_grid,
 };
 pub use hd::{HdAudioService, HdRadioStatus};
+pub use vor::{VOR_BAND_HZ, VorStatus, VorUnavailable};
+pub use sonde::{
+    SONDE_BAND_HZ, SONDE_DEFAULT_HZ, SONDE_MAX_TRACKS, SONDE_TRACK_DEPTH, SondePoint,
+    SondeSettings, SondeStatus, SondeTrack,
+};
 pub use hfdl::{
     HFDL_DEFAULT_HZ, HFDL_LANE_RATE_HZ, HFDL_LOG_DEPTH, HfdlDecode, HfdlFix, HfdlSettings,
     HfdlStatus,
@@ -242,7 +252,10 @@ pub use limerfe::{
 };
 pub use memory::{BandStackEntry, MemoryChannel, MemoryFolder, MemorySort, RttyMemory};
 pub use meters::{Meters, OVERLOAD_FRACTION, PsMeter, TxMeters, TxTelemetry};
-pub use mode::{AgcMode, Mode, NrEngine, NrLevel, NrStrength, SlotTiming};
+pub use mode::{
+    AgcMode, CustomFilterPreset, Mode, NrEngine, NrLevel, NrStrength, SlotTiming,
+    filter_memory_slot, filter_presets_with,
+};
 pub use morse_trainer::{ADVANCE_RUN, Answer, KOCH_ORDER, MorseProgress, START_UNLOCKED};
 pub use netcfg::{
     ClusterConfig, Credentials, FeedConfig, FreeDvReporterConfig, LookupProvider, NetworkConfig,
@@ -275,8 +288,8 @@ pub use publicsdr::{PublicSdrDirectory, PublicSdrEntry, PublicSdrNetwork};
 pub use q65::Q65Mode;
 pub use qo100::{QO100_BEACON_HZ, Qo100Settings, Qo100Status};
 pub use radio::{
-    AirspyConfig, AirspyDevice, AirspyGain, AirspyHfConfig, AirspyHfDevice, AirspyHfModel,
-    AtsMiniConfig, Backend, BandDriveTrim, CAT_IQ_DC_BLOCK_MAX_HZ, CAT_IQ_RATES,
+    TxBlock, AirspyConfig, AirspyDevice, AirspyGain, AirspyHfConfig, AirspyHfDevice, AirspyHfModel,
+    AtsMiniConfig, Backend, BandDriveTrim, BandPower, CAT_IQ_DC_BLOCK_MAX_HZ, CAT_IQ_RATES,
     CAT_SCOPE_MIN_BAUD, CONVERTER_OFFSET_MAX_HZ, CONVERTER_PRESETS, CatConfig, CatFamily,
     ConverterTx, CwKeying, DB_PER_S_UNIT, DIV_FREEZE_ELEMENT, DIV_MODE_ELEMENT, DIV_RATE_ELEMENT,
     DIV_RESET_ELEMENT, DIV_TAPS_ELEMENT, DIVERSITY_MAX_TAPS, DigiMode, DiversityMode,
@@ -345,9 +358,9 @@ pub use speech::{
     Verbosity,
 };
 pub use spot::{Spot, SpotKind, spots_to_kml};
-pub use sstv::{SstvMode, SstvStatus};
+pub use sstv::{SstvDrop, SstvMode, SstvStatus};
 pub use state::{
-    CESSB_MAX_DB, MAX_DECIMATION, MAX_MANUAL_GAIN_DB, MIN_DECIMATED_RATE_HZ, OffsetState,
+    CESSB_MAX_DB, CwPeak, MAX_DECIMATION, MAX_MANUAL_GAIN_DB, MIN_DECIMATED_RATE_HZ, OffsetState,
     RadioState, RxId, RxState, SQUELCH_CLOSED_DB, SQUELCH_OPEN_DB, SWR_LIMIT_MAX, SWR_LIMIT_MIN,
     SWR_TUNE_LIMIT_SCALE, TxEqBand, TxEqState, TxState, Vfo, ZOOM_LANE_MARGIN, max_decimation,
     panadapter_fft_ceiling, swr_tune_limit, zoom_lane_decimation,
@@ -362,7 +375,7 @@ pub use tciserver::TciServerConfig;
 pub use tone::{CTCSS_TONES, SubTone};
 pub use ui::{
     BandplanKind, BroadcastScope, ChromeStyle, ClassicSection, ClientAcks, ClientScreen,
-    DetachableModule, DetachedState, DetachedWindow, FontSize, LayoutMode, MapStyle, ProgramsFilters,
+    DetachableModule, DetachedState, DetachedWindow, FontSize, LayoutMode, MapStyle, ProgramsFilters, ProgramsState,
     ProgramsSort, SmeterStyle, Solar3dWindow, SpectrumDetail, SpectrumFillStyle, Speed, UiLanguage, UiSettings, UiTheme,
     WORKSPACE_MAX, Workspace,
 };
@@ -390,7 +403,7 @@ pub use winlink::{
     DEFAULT_CMS_ADDRESS, MAIL_PAGE_MAX, MailAttachment, MailDraft, MailEntry, MailFolder,
     MailListing, MailMessage, WinlinkConfig, WinlinkGateway, WinlinkLane, WinlinkStatus,
 };
-pub use wsjtx::{N1mmConfig, WsjtxConfig};
+pub use wsjtx::{CwTextConfig, N1mmConfig, WsjtxConfig};
 pub use wspr::{
     BURST_S as WSPR_BURST_S, DEFAULT_TX_HZ as WSPR_DEFAULT_TX_HZ, POWERS_DBM as WSPR_POWERS_DBM,
     POWERS_W as WSPR_POWERS_W, SLOT_S as WSPR_SLOT_S, TX_OFFSET_S as WSPR_TX_OFFSET_S,

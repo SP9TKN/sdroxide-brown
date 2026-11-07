@@ -39,8 +39,8 @@ use self::alerts::alerts_settings;
 use self::controls::settings_controls_tab;
 use self::general::{cb_plan_combo, region_combo, remote_access_settings, signed_in_station};
 use self::net::{
-    broadcast_stations_settings, dx_cluster_status, net_heading, net_row, net_secret,
-    operator_identity_note, rbn_block, settings_freedv_tab, wavelog_section,
+    broadcast_stations_settings, dx_cluster_status, dyndns_section, net_heading, net_row,
+    net_secret, operator_identity_note, rbn_block, settings_freedv_tab, wavelog_section,
 };
 use self::profiles::settings_profiles_tab;
 use self::radio::{
@@ -963,9 +963,10 @@ fn tx_bands_table(ui: &mut egui::Ui, cfg: &mut sdroxide_types::RadioConfig) {
     ui.add_space(6.0);
 
     let mut set: Option<(Band, bool)> = None;
+    let mut set_w: Option<(Band, Option<f32>)> = None;
     let listed = cfg.tx_band_enable.clone().unwrap_or_default();
     egui::Grid::new("tx-bands-grid")
-        .num_columns(8)
+        .num_columns(12)
         .spacing([12.0, 6.0])
         .min_row_height(ui.spacing().interact_size.y)
         .striped(true)
@@ -988,6 +989,34 @@ fn tx_bands_table(ui: &mut egui::Ui, cfg: &mut sdroxide_types::RadioConfig) {
                 if choice != on {
                     set = Some((*band, choice));
                 }
+                // The most power this band makes, for a radio that cannot
+                // measure it. Only on a band that is switched on; 0 = unknown.
+                if on {
+                    let mut w = cfg
+                        .tx_band_power_w
+                        .iter()
+                        .find(|p| p.band == *band)
+                        .map(|p| p.watts)
+                        .unwrap_or(0.0);
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut w)
+                                .speed(0.5)
+                                .range(0.0..=sdroxide_types::BandPower::MAX_W)
+                                .custom_formatter(|n, _| {
+                                    if n > 0.0 { format!("{n:.0}") } else { "—".to_string() }
+                                })
+                                .custom_parser(|s| s.trim().parse::<f64>().ok())
+                                .suffix(" W"),
+                        )
+                        .on_hover_text(tr!("tx-bands-power-hint"))
+                        .changed()
+                    {
+                        set_w = Some((*band, (w > 0.0).then_some(w)));
+                    }
+                } else {
+                    ui.label("");
+                }
                 if i % 4 == 3 {
                     ui.end_row();
                 }
@@ -995,14 +1024,28 @@ fn tx_bands_table(ui: &mut egui::Ui, cfg: &mut sdroxide_types::RadioConfig) {
             ui.end_row();
         });
     if let Some((band, on)) = set {
-        let bands = cfg.tx_band_enable.get_or_insert_with(Vec::new);
-        bands.retain(|b| *b != band);
-        if on {
-            bands.push(band);
-        }
+        apply_tx_band_choice(cfg, band, on);
     }
+    if let Some((band, w)) = set_w {
+        cfg.set_tx_band_watts(band, w);
+    }
+    ui.add_space(2.0);
+    note(ui, &tr!("tx-bands-power-note"));
 
     ui.add_space(6.0);
+    // **The list can be reviewed and checked again at any time.** Confirming is
+    // the operator saying "I have looked at every band here", and the row used
+    // to answer that with a green label and nothing else for the rest of the
+    // radio's life: a list that later changed showed "confirmed" for something
+    // nobody had checked, and there was no way back to the control that would
+    // have said so. (Bench report, 2026-11-01.)
+    if cfg.tx_bands_confirmed
+        && crate::chrome::chip(ui, true, tr!("tx-bands-check-again"))
+            .on_hover_text(tr!("tx-bands-check-again-hint"))
+            .clicked()
+    {
+        cfg.tx_bands_confirmed = false;
+    }
     if cfg.tx_bands_confirmed {
         ui.label(RichText::new(tr!("tx-bands-confirmed")).color(crate::theme::GREEN()));
     } else {
@@ -1020,6 +1063,88 @@ fn tx_bands_table(ui: &mut egui::Ui, cfg: &mut sdroxide_types::RadioConfig) {
         }
     }
     ui.end_row();
+}
+
+/// What the band grid does with a choice the operator made: nothing at all when
+/// the cell already shows that value (the grid redraws every frame), and one
+/// call to [`RadioConfig::set_tx_band`] otherwise.
+///
+/// It is a function of its own so the grid has exactly one way to write the
+/// list. The grid used to edit `tx_band_enable` in place here, which left
+/// `tx_bands_confirmed` standing: the row went on saying "confirmed" about a
+/// list nobody had looked at, and the engine, which only reads the flag, kept
+/// keying on a band the operator had just switched off (review, 2026-11-01).
+fn apply_tx_band_choice(cfg: &mut sdroxide_types::RadioConfig, band: sdroxide_types::Band, on: bool) {
+    let had = cfg.tx_band_enable.as_ref().is_some_and(|b| b.contains(&band));
+    if had != on {
+        cfg.set_tx_band(band, on);
+    }
+}
+
+#[cfg(test)]
+mod tx_band_grid_tests {
+    use super::apply_tx_band_choice;
+    use sdroxide_types::{Band, RadioConfig};
+
+    fn confirmed(bands: &[Band]) -> RadioConfig {
+        RadioConfig {
+            tx_band_enable: Some(bands.to_vec()),
+            tx_bands_confirmed: true,
+            ..RadioConfig::default()
+        }
+    }
+
+    /// **The grid's own path withdraws the confirmation.** The cell the
+    /// operator changed is the one thing they have *not* checked, so the row
+    /// stops claiming they have.
+    ///
+    /// What a click test would add is the popup itself, and there is no harness
+    /// for one in this tree: the value is chosen inside `ComboBox::show_ui`, and
+    /// a stand-in for a click asserts only that the stand-in ran — the same
+    /// reasoning as `an_apply_is_a_request_of_its_own_and_not_a_rescan` above.
+    /// So the grid has one way to write the list (`apply_tx_band_choice`) and
+    /// that is the function this test calls.
+    #[test]
+    fn changing_a_band_in_the_grid_withdraws_the_confirmation() {
+        let mut cfg = confirmed(&[Band::M40, Band::M11]);
+        apply_tx_band_choice(&mut cfg, Band::M11, false);
+        assert!(!cfg.tx_bands_confirmed, "a band was changed after the check");
+        assert_eq!(cfg.tx_band_enable, Some(vec![Band::M40]));
+
+        let mut cfg = confirmed(&[Band::M40]);
+        apply_tx_band_choice(&mut cfg, Band::M11, true);
+        assert!(!cfg.tx_bands_confirmed, "a band was added after the check");
+        assert_eq!(cfg.tx_band_enable, Some(vec![Band::M40, Band::M11]));
+    }
+
+    /// Re-drawing the grid must not withdraw anything: the popup's value is
+    /// read every frame, and a "no change" that counts as a change would leave
+    /// a confirmed list unconfirmable — the row would flip back the moment the
+    /// operator pressed the button.
+    #[test]
+    fn a_cell_that_already_shows_that_value_changes_nothing() {
+        let mut cfg = confirmed(&[Band::M40, Band::M11]);
+        apply_tx_band_choice(&mut cfg, Band::M40, true);
+        assert!(cfg.tx_bands_confirmed, "nothing changed, so nothing to withdraw");
+        apply_tx_band_choice(&mut cfg, Band::M20, false);
+        assert!(cfg.tx_bands_confirmed, "a band that was off and stays off");
+        assert_eq!(cfg.tx_band_enable, Some(vec![Band::M40, Band::M11]));
+    }
+
+    /// And the grid has no second way in: the direct edit that left the
+    /// confirmation standing is gone, and this keeps it gone. Read as text
+    /// because the fault was a write, not a result — `set_tx_band` was correct
+    /// throughout and simply not called.
+    #[test]
+    fn the_grid_does_not_edit_the_list_in_place() {
+        let src = include_str!("mod.rs");
+        let direct = concat!("tx_band_enable", ".get_or_insert");
+        assert!(
+            !src.contains(direct),
+            "the band grid must call set_tx_band, not push into the vector: a band \
+             changed that way leaves tx_bands_confirmed true and the engine keying"
+        );
+    }
 }
 
 /// The operator's hard ceiling on transmit drive (issue #504).
@@ -1894,6 +2019,13 @@ impl SdroxideApp {
             self.net_rbn_cmds = rbn_cmds;
             self.net_rbn2_cmds = rbn2_cmds;
         }
+        // The decoded-text-over-UDP address lives in net.json even though its
+        // field is edited on the WSJT-X tab, so applying WSJT-X settings must
+        // also persist (and apply) the network config - otherwise the address
+        // is lost on restart and the feed never starts.
+        if wsjtx_apply {
+            net_apply = true;
+        }
         if net_apply && self.net_cfg_seeded {
             let split = |s: &str| -> Vec<String> {
                 s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
@@ -1902,6 +2034,9 @@ impl SdroxideApp {
             self.net_cfg_edit.rbn.commands = split(&self.net_rbn_cmds);
             self.net_cfg_edit.rbn2.commands = split(&self.net_rbn2_cmds);
             // The engine persists net.json when it applies this.
+            // ...and only now may the update address be used: the engine's
+            // worker starts from the config it is handed, so a half-typed URL
+            // never goes out.
             cmds.push(Command::SetNetworkConfig(self.net_cfg_edit.clone()));
         }
         if net_sync {
@@ -1991,7 +2126,15 @@ impl SdroxideApp {
             // The import already re-read the file; nothing further to do here.
         }
         if bc_reload {
-            self.reload_broadcast_stations();
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.broadcast_load = None;
+                self.broadcast_load_done = false;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.reload_broadcast_stations();
+            }
         }
         if let Some((output, name)) = audio_pick {
             self.ctrl.set_audio_device(output, name);
@@ -2283,6 +2426,32 @@ impl SdroxideApp {
         self.converter_edit_hz = converter_hz;
         self.range_edit = ranges;
         self.rx_site_edit = rx_site;
+        // 11 m is one setting shown twice: the 11M-CB tick of the transmit
+        // bands and "Allow transmit on 11 m (CB)". Whichever the operator just
+        // changed drives the other, in both directions.
+        {
+            let has_m11 = |c: &Option<sdroxide_types::RadioConfig>| {
+                c.as_ref().is_some_and(|c| {
+                    c.tx_band_enable.as_ref().is_some_and(|b| b.contains(&sdroxide_types::Band::M11))
+                })
+            };
+            let (m11_old, m11_new) = (has_m11(&self.radio_cfg), has_m11(&radio_edit));
+            let acked = self.ui_settings.cb_tx_warning_ack;
+            if let Some(cfg) = radio_edit.as_mut() {
+                if m11_new != m11_old {
+                    if m11_new && !cb_tx_edit && !acked {
+                        // First time on: the CB warning must be acknowledged
+                        // before anything is granted; the tick waits for it.
+                        cfg.set_tx_band(sdroxide_types::Band::M11, false);
+                        self.cb_tx_confirm_open = true;
+                    } else {
+                        cb_tx_edit = m11_new;
+                    }
+                } else if cb_tx_edit != self.cb_tx_edit && (!cb_tx_edit || acked) {
+                    cfg.set_tx_band(sdroxide_types::Band::M11, cb_tx_edit);
+                }
+            }
+        }
         let hide_changed =
             radio_edit.as_ref().map(|c| c.hide_tx) != self.radio_cfg.as_ref().map(|c| c.hide_tx);
         if radio_edit != self.radio_cfg {
@@ -4035,6 +4204,7 @@ impl SdroxideApp {
                     io.bc_import,
                     io.bc_fetching,
                     io.bc_status,
+                    self.ctrl.peer_url().as_deref(),
                 );
             }
             SettingsTab::Winlink => {
@@ -4565,6 +4735,15 @@ impl SdroxideApp {
                     self.wsjtx_seeded,
                     io.wsjtx_apply,
                 );
+                ui.add_space(12.0);
+                ui.separator();
+                ui.end_row();
+                ui.add_space(8.0);
+                #[cfg(not(target_arch = "wasm32"))]
+                let dyndns_last = self.dyndns_last.clone();
+                #[cfg(target_arch = "wasm32")]
+                let dyndns_last = None;
+                dyndns_section(ui, &mut io.net_edit, dyndns_last);
                 ui.add_space(12.0);
                 ui.separator();
                 ui.end_row();
@@ -5605,10 +5784,16 @@ mod settings_probe {
                 ..Default::default()
             };
             app.radio_cfg = cat_radio(&app);
-            let out = ctx.run_ui(input, |ui| {
+            let mut out = ctx.run_ui(input, |ui| {
                 eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest())
             });
             textures.apply(&out.textures_delta);
+            // A test has no renderer, and `epaint` asserts in `Drop` that
+            // somebody took the deltas — applied above, thrown away here. The
+            // same guard `test_support::run_frame` puts on every other frame;
+            // without it this probe aborts the whole test binary instead of
+            // writing a picture.
+            out.textures_delta.clear();
             full = Some(out);
         }
         let full = full.expect("at least one frame");
@@ -5657,10 +5842,16 @@ mod settings_probe {
                 )),
                 ..Default::default()
             };
-            let out = ctx.run_ui(input, |ui| {
+            let mut out = ctx.run_ui(input, |ui| {
                 eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest())
             });
             textures.apply(&out.textures_delta);
+            // A test has no renderer, and `epaint` asserts in `Drop` that
+            // somebody took the deltas — applied above, thrown away here. The
+            // same guard `test_support::run_frame` puts on every other frame;
+            // without it this probe aborts the whole test binary instead of
+            // writing a picture.
+            out.textures_delta.clear();
             full = Some(out);
         }
         let full = full.expect("a frame");

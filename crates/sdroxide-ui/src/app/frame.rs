@@ -1299,6 +1299,21 @@ impl eframe::App for SdroxideApp {
                 tr!("frame-rx-only-nudge")
             })
         });
+        // A refused PTT or TUNE press: big, red, every time — no cap.
+        if let Some(red) = self.tx_press_banner(crate::time::now_unix_f64()) {
+            egui::Frame::new()
+                .fill(crate::theme::ALERT())
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("⛔ {red}"))
+                            .size(20.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
         // What the digital voice decoder recognises is no warning: a plain line, for
         // as long as the signal lasts.
         let dsd_line = notice.as_deref().and_then(|n| n.strip_prefix("DSD: ")).map(str::to_owned);
@@ -1557,6 +1572,14 @@ impl eframe::App for SdroxideApp {
                 (dial - half, dial + half)
             } else if mode.is_rf_paint() {
                 (dial + 150.0, dial + 3450.0)
+            } else if mode == Mode::Navtex {
+                // NAVTEX sits ~1.7 kHz above the dial (USB), so a narrow
+                // carrier-centred-style window puts it at the far right edge
+                // with the CTR chip on. Widen the default span so the signal
+                // and a little context either side of it are visible instead
+                // of hugging the edge. (Per-decoder remembered zoom is a
+                // separate, larger feature — see the PR notes.)
+                (dial - 4000.0, dial + 4000.0)
             } else if mode.is_lower_sideband_at(dial) {
                 // Mirrored, because the mode is: SSTV and RADE keep phone
                 // practice and ride the lower sideband on 160/80/40 m, so their
@@ -2124,6 +2147,7 @@ impl eframe::App for SdroxideApp {
         self.extras_window(&ctx, &mut cmds);
         self.antenna_window(&ctx);
         self.aircraft_watch_tick(&ctx);
+        self.programs_sync_tick(&ctx);
         self.aircraft_window(&ctx, &mut cmds);
         self.help.ui(&ctx);
         // Last, so it lands on top of everything else that opened this frame.
@@ -2321,11 +2345,26 @@ impl eframe::App for SdroxideApp {
             eframe::set_value(storage, "qso_log", &self.qso_log);
             // Same split: authoritative on native is config.toml (written on
             // change).
-            eframe::set_value(storage, "ui_settings", &self.ui_settings);
+            // The browser keeps nothing of PROGRAMS (TOUT, stars, filters,
+            // colours): the station does, and hands it back at the next start.
+            #[cfg(target_arch = "wasm32")]
+            let ui = {
+                let mut ui = self.ui_settings.clone();
+                ui.programs = Default::default();
+                ui.programs_colour_all = None;
+                ui.programs_colours.clear();
+                ui
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let ui = &self.ui_settings;
+            eframe::set_value(storage, "ui_settings", &ui);
             // Control-input bindings: authoritative on native is input.json.
             eframe::set_value(storage, "input", &self.input.cfg);
             // The Morse trainer's progress, so it carries to the browser build.
             eframe::set_value(storage, "morse_progress", &self.morse.progress);
+            // The custom filter presets: filter_presets.json natively.
+            #[cfg(target_arch = "wasm32")]
+            eframe::set_value(storage, "filter_presets", &self.filter_presets);
         }
     }
 }
@@ -3538,6 +3577,16 @@ impl SdroxideApp {
             self.disarm_auto(tr!("frame-auto-stopped-stop-control"));
         }
         for c in cmds {
+            // PTT or TUNE asked for where TX is off — a key, a MIDI button, any
+            // route: it never leaves, and the operator is told in red, every
+            // time (the engine would refuse it too).
+            if matches!(c, Command::SetPtt(true) | Command::SetTune(true))
+                && !self.tx_keyable_here()
+            {
+                self.tx_engine_refusal = None;
+                self.tx_press_refused_at = Some(crate::time::now_unix_f64());
+                continue;
+            }
             // Marked here rather than at the button, because the settings panel
             // holds borrows of `self` while it draws and cannot take a mutable
             // one. This is the point where the command is definitely going out,
@@ -4099,6 +4148,12 @@ impl SdroxideApp {
                     self.error = Some(e);
                     self.arm_retry(now);
                 }
+                // The engine's dynamic-DNS worker answered. Only the provider's
+                // word arrives — the address carries the token and stays in the
+                // engine — and this is what the settings row shows.
+                RadioEvent::DyndnsAnswer { at_unix, ok, text } => {
+                    self.dyndns_last = Some((at_unix, ok, text));
+                }
                 RadioEvent::LoginTest(r) => {
                     self.login_tests_pending.remove(&r.target);
                     self.push_net_log(format!(
@@ -4461,6 +4516,7 @@ impl SdroxideApp {
                         self.slot_follow.edge(&t, edge);
                     }
                 }
+                RadioEvent::TxRefused(why, hz) => self.on_tx_refused(why, hz),
                 RadioEvent::AudioLevel(l) => {
                     self.audio_level = Some((crate::time::now_unix_f64(), *l))
                 }
@@ -4474,6 +4530,8 @@ impl SdroxideApp {
                     self.aircraft_registry.expire(crate::time::now_unix());
                     self.hfdl_status = Some(st);
                 }
+                RadioEvent::SondeStatus(st) => self.sonde_status = Some(st),
+                RadioEvent::VorStatus(st) => self.vor_status = Some(st),
                 RadioEvent::SstvStatus(s) => {
                     // Adopt a *newly* detected RX mode for the next transmit, but
                     // don't re-apply a steady detection every frame — that would
@@ -4484,6 +4542,15 @@ impl SdroxideApp {
                             self.sstv.preview_dirty = true;
                         }
                         self.sstv.last_detected = s.detected;
+                    }
+                    // **A frame the save gate dropped is wiped, not left on
+                    // screen.** Its lines were drawn as they arrived, and on a
+                    // quiet frequency nothing follows for hours: a panel holding
+                    // a frame of noise reads as a receiver that has hung (bench,
+                    // 2026-11-04). The panel says why instead.
+                    if s.not_saved.is_some() && !s.rx_active {
+                        self.sstv.rx_color = None;
+                        self.sstv.rx_tex = None;
                     }
                     self.sstv.status = s;
                 }
@@ -4856,6 +4923,11 @@ impl SdroxideApp {
             self.cb_tx_edit = true;
             sdroxide_types::set_cb_tx_allowed(true);
             cmds.push(Command::SetCbTxAllowed(true));
+            // The 11M-CB tick follows the permission, as everywhere else.
+            if let Some(cfg) = self.radio_cfg.as_mut() {
+                cfg.set_tx_band(Band::M11, true);
+                self.ctrl.set_radio_config(cfg.clone());
+            }
             self.cb_tx_confirm_open = false;
         } else if cancel {
             self.cb_tx_confirm_open = false;

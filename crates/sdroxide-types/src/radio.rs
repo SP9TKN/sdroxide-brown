@@ -1973,6 +1973,30 @@ pub struct HpsdrConfig {
     /// asserts nothing, which is what a fresh table is made of.
     #[serde(default)]
     pub oc_table: Vec<HpsdrOcRow>,
+    // ── Diversity: the board's second ADC as a second aerial ──────────────
+    /// Use the second ADC as a second aerial — null a local noise source, or
+    /// combine the pair for diversity reception. **Protocol 2 only, and DDC 1
+    /// only** (this radio's DDC, in the operator's counting): the board has to
+    /// stream the two ADCs as one synced DDC pair, which the TRX-DUO firmware
+    /// (v0.7.0) and piHPSDR / Thetis call Diversity. DDC 2 is then the second
+    /// aerial and cannot be a radio of its own.
+    ///
+    /// Off by default. Takes effect on Apply, because the board is told how to
+    /// stream when the DDC is attached.
+    #[serde(default)]
+    pub diversity: bool,
+    /// What to do with the second aerial. See [`DiversityMode`].
+    #[serde(default)]
+    pub div_mode: DiversityMode,
+    /// How many taps the adaptive filter has, 1 to [`DIVERSITY_MAX_TAPS`].
+    #[serde(default = "HpsdrConfig::default_div_taps")]
+    pub div_taps: u8,
+    /// How fast the filter adapts, 0 to 1.
+    #[serde(default = "HpsdrConfig::default_div_rate")]
+    pub div_rate: f32,
+    /// Hold the filter where it is.
+    #[serde(default)]
+    pub div_frozen: bool,
 }
 
 impl Default for HpsdrConfig {
@@ -2000,6 +2024,11 @@ impl Default for HpsdrConfig {
             auto_gain_min_db: Self::default_auto_gain_min_db(),
             auto_gain_max_db: Self::default_auto_gain_max_db(),
             oc_table: Vec::new(),
+            diversity: false,
+            div_mode: DiversityMode::default(),
+            div_taps: Self::default_div_taps(),
+            div_rate: Self::default_div_rate(),
+            div_frozen: false,
         }
     }
 }
@@ -2085,6 +2114,17 @@ impl HpsdrConfig {
     /// See [`Self::auto_gain_max_db`]. The board's own ceiling.
     pub fn default_auto_gain_max_db() -> f64 {
         Self::LNA_GAIN_MAX_DB
+    }
+
+    /// See [`Self::div_taps`]: the figure the other diversity-capable
+    /// backends start at.
+    pub fn default_div_taps() -> u8 {
+        8
+    }
+
+    /// See [`Self::div_rate`].
+    pub fn default_div_rate() -> f32 {
+        0.7
     }
 
     /// The loop's bounds, in the order the gain register takes them and with
@@ -6750,6 +6790,36 @@ impl BandDriveTrim {
     }
 }
 
+/// The most power this radio's station puts out on one band, in watts, as the
+/// operator states it. See [`RadioConfig::tx_band_power_w`].
+///
+/// A radio with no power sensor cannot say what it is radiating, and the
+/// S-meter has nothing to show during a transmission but the drive setting as
+/// a percentage. With this figure the same setting can be shown as watts: it is
+/// the power the station makes on `band` with Drive at its top, amplifier
+/// included, and the engine scales it by the drive actually in force.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BandPower {
+    /// The band this row states, matched against the transmit frequency on the
+    /// dial through [`Band::containing`], like [`BandDriveTrim::band`].
+    pub band: Band,
+    /// Watts at full drive. Not `> 0` and finite means "unknown", exactly as if
+    /// the row were absent; see [`BandPower::watts`].
+    pub watts: f32,
+}
+
+impl BandPower {
+    /// The largest figure a row accepts, in watts. A kilowatt-plus station is
+    /// real; past this a typo is likelier than a transmitter.
+    pub const MAX_W: f32 = 5000.0;
+
+    /// The figure, or `None` when it is zero, negative, NaN or infinite — what a
+    /// hand-edited `radio.json` is held to before anything is computed from it.
+    pub fn watts(&self) -> Option<f32> {
+        (self.watts.is_finite() && self.watts > 0.0).then(|| self.watts.min(Self::MAX_W))
+    }
+}
+
 #[cfg(test)]
 mod oc_table_tests {
     use super::*;
@@ -6887,6 +6957,76 @@ mod drive_trim_tests {
         // No trim is exactly no change, not a rounding of one.
         assert_eq!(BandDriveTrim::factor_for(0.0, false), 1.0);
         assert_eq!(BandDriveTrim::factor_for(0.0, true), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod band_power_tests {
+    use super::*;
+
+    /// A row answers for its own band and for nothing else, and a dial outside
+    /// every band falls on the "Other" row if there is one.
+    #[test]
+    fn the_power_follows_the_transmit_band() {
+        let cfg = RadioConfig {
+            tx_band_power_w: vec![
+                BandPower { band: Band::M40, watts: 100.0 },
+                BandPower { band: Band::M10, watts: 50.0 },
+                BandPower { band: Band::Gen, watts: 4.0 },
+            ],
+            ..RadioConfig::default()
+        };
+        assert_eq!(cfg.tx_band_watts(7_074_000.0), Some(100.0));
+        assert_eq!(cfg.tx_band_watts(28_074_000.0), Some(50.0));
+        assert_eq!(cfg.tx_band_watts(14_074_000.0), None, "a band with no row is unknown");
+        assert_eq!(cfg.tx_band_watts(2_100_000.0), Some(4.0), "outside every band: Other");
+        // The station that never opened the table: nothing is looked up.
+        assert_eq!(RadioConfig::default().tx_band_watts(7_074_000.0), None);
+    }
+
+    /// A hand-edited `radio.json` cannot make a zero, a negative or a NaN into
+    /// a power, and an absurd figure is held to the cap.
+    #[test]
+    fn an_impossible_row_reads_as_unknown_or_is_capped() {
+        for w in [0.0, -5.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(BandPower { band: Band::M20, watts: w }.watts(), None, "{w}");
+        }
+        assert_eq!(BandPower { band: Band::M20, watts: 1e9 }.watts(), Some(BandPower::MAX_W));
+        assert_eq!(BandPower { band: Band::M20, watts: 100.0 }.watts(), Some(100.0));
+    }
+
+    /// One row per band, and clearing a band leaves no row behind.
+    #[test]
+    fn setting_a_band_replaces_its_row_and_clearing_removes_it() {
+        let mut cfg = RadioConfig::default();
+        cfg.set_tx_band_watts(Band::M20, Some(100.0));
+        cfg.set_tx_band_watts(Band::M20, Some(75.0));
+        cfg.set_tx_band_watts(Band::M40, Some(10.0));
+        assert_eq!(cfg.tx_band_power_w.len(), 2);
+        assert_eq!(cfg.tx_band_watts(14_074_000.0), Some(75.0));
+        cfg.set_tx_band_watts(Band::M20, None);
+        assert_eq!(cfg.tx_band_watts(14_074_000.0), None);
+        assert_eq!(cfg.tx_band_power_w.len(), 1);
+        cfg.set_tx_band_watts(Band::M40, Some(f32::NAN));
+        assert!(cfg.tx_band_power_w.is_empty(), "an unusable figure clears the row");
+    }
+
+    /// The table survives `radio.json`, and a `radio.json` written before the
+    /// field existed loads with it empty rather than failing.
+    #[test]
+    fn the_table_round_trips_and_an_old_file_loads_empty() {
+        let cfg = RadioConfig {
+            tx_band_power_w: vec![BandPower { band: Band::M20, watts: 100.0 }],
+            ..RadioConfig::default()
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: RadioConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.tx_band_power_w, cfg.tx_band_power_w);
+
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v.as_object_mut().unwrap().remove("tx_band_power_w").expect("the field is written");
+        let old: RadioConfig = serde_json::from_value(v).unwrap();
+        assert!(old.tx_band_power_w.is_empty());
     }
 }
 
@@ -7493,6 +7633,13 @@ pub struct RadioConfig {
     pub radio_audio_in: Option<String>,
     /// Sound-card device (cpal name) carrying the TX audio PC → radio.
     pub radio_audio_out: Option<String>,
+    /// ALSA mixer playback level (0..=100) applied to `radio_audio_out` when it
+    /// is opened, so a USB radio interface (SS9900v) is loud enough to trigger
+    /// its VOX. `None` = 80. Linux/ALSA only; ignored elsewhere.
+    pub radio_audio_out_level: Option<u8>,
+    /// ALSA mixer capture level (0..=100) applied to `radio_audio_in` when it
+    /// is opened. `None` = 80.
+    pub radio_audio_in_level: Option<u8>,
     /// A fixed gain, in dB, on everything this radio sends to the speakers.
     ///
     /// The AF volume rail's top is unity: it can turn a radio down and never
@@ -7756,10 +7903,31 @@ pub struct RadioConfig {
     /// Appended last, as the wire requires.
     #[serde(default)]
     pub tx_bands_confirmed: bool,
+    /// The most power the station makes on each band, in watts, as the operator
+    /// states it — see [`BandPower`]. Empty, the default and what every
+    /// `radio.json` written before this existed loads as, means unknown on every
+    /// band, and nothing changes: the S-meter keeps showing the drive as a
+    /// percentage. A band with no row is unknown on its own.
+    ///
+    /// Per radio, on the server with the rest of `radio.json`. Appended last, as
+    /// the wire requires.
+    #[serde(default)]
+    pub tx_band_power_w: Vec<BandPower>,
     /// Whose I/Q buffer this radio plays, when its interface is
     /// [`Backend::TimeShift`]. Appended last, as the wire requires.
     #[serde(default)]
     pub timeshift_play: crate::TimeShiftPlayConfig,
+}
+
+/// Why [`RadioConfig::tx_block_reason`] refuses a frequency. Also what the
+/// engine reports when it refuses a key-down (`RadioEvent::TxRefused`), so the
+/// screen can say it in the operator's language.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum TxBlock {
+    /// The operator has not validated the transmit band list yet.
+    Unconfirmed,
+    /// The frequency is in this band, which is not ticked.
+    BandOff(Band),
 }
 
 /// The lowest S-meter calibration offered, in S-units.
@@ -7780,6 +7948,44 @@ impl RadioConfig {
     /// frequency is in, never the selector the operator last clicked.
     pub fn tx_dial_allowed(&self, dial_hz: f64) -> bool {
         self.tx_band_allowed(Band::containing(dial_hz))
+    }
+
+    /// Why this radio may not transmit at `dial_hz`, or `None` when it may.
+    ///
+    /// The single rule, for the interface and the engine alike: transmit is
+    /// allowed on the bands that are ticked in the list *and* validated, and
+    /// refused everywhere else — listening bands, broadcast, "Other" included.
+    pub fn tx_block_reason(&self, dial_hz: f64) -> Option<TxBlock> {
+        if !self.tx_bands_confirmed {
+            return Some(TxBlock::Unconfirmed);
+        }
+        let band = Band::containing(dial_hz);
+        if self.tx_band_enable.as_ref().is_some_and(|b| b.contains(&band)) {
+            None
+        } else {
+            Some(TxBlock::BandOff(band))
+        }
+    }
+
+    /// Tick or untick one band of the transmit list.
+    ///
+    /// **A change to the list withdraws the confirmation.** That flag is the
+    /// operator saying they have checked every band on it, and a list they have
+    /// not seen cannot carry that: without this, ticking a band after confirming
+    /// granted transmit on it with no acknowledgement at all — and the settings
+    /// row then showed "confirmed" for a list nobody had checked.
+    /// (Bench report, 2026-11-01: the confirmation could only ever be given
+    /// once, so there was no way to change the list and check it again.)
+    pub fn set_tx_band(&mut self, band: Band, on: bool) {
+        let bands = self.tx_band_enable.get_or_insert_with(Vec::new);
+        let had = bands.contains(&band);
+        bands.retain(|b| *b != band);
+        if on {
+            bands.push(band);
+        }
+        if had != on {
+            self.tx_bands_confirmed = false;
+        }
     }
 
     /// Fill in [`Self::tx_band_enable`] for a `radio.json` that predates it:
@@ -7892,6 +8098,30 @@ impl RadioConfig {
         self.tx_drive_max.filter(|c| c.is_finite() && *c > 0.0).map(|c| c.min(1.0))
     }
 
+    /// The power the operator states for the band `tx_dial_hz` falls in, in
+    /// watts at full drive, or `None` where they have stated none.
+    ///
+    /// The *dial* transmit frequency, for the reason [`Self::drive_trim_db`]
+    /// takes it: behind a transverter the band that radiates is the converted
+    /// one. A frequency in no band falls on [`Band::Gen`], the "Other" row. A
+    /// band with more than one row takes the first, as the trim table does.
+    pub fn tx_band_watts(&self, tx_dial_hz: f64) -> Option<f32> {
+        if self.tx_band_power_w.is_empty() {
+            return None;
+        }
+        let band = Band::containing(tx_dial_hz);
+        self.tx_band_power_w.iter().find(|p| p.band == band).and_then(BandPower::watts)
+    }
+
+    /// Set (or, with `None`, clear) the stated power for `band`, keeping one row
+    /// per band and no row for an unknown one.
+    pub fn set_tx_band_watts(&mut self, band: Band, watts: Option<f32>) {
+        self.tx_band_power_w.retain(|p| p.band != band);
+        if let Some(w) = watts.filter(|w| w.is_finite() && *w > 0.0) {
+            self.tx_band_power_w.push(BandPower { band, watts: w.min(BandPower::MAX_W) });
+        }
+    }
+
     /// The converter offset in force at `dial_hz`, read-only.
     pub fn converter_offset_at(&self, dial_hz: f64) -> f64 {
         self.transverters
@@ -7977,6 +8207,28 @@ impl RadioConfig {
 
 #[cfg(test)]
 mod tests {
+    /// **A change to the transmit band list withdraws the confirmation.**
+    ///
+    /// The flag means "I have looked at every band on this list". Ticking a
+    /// band after confirming used to leave it set, so transmit was granted on a
+    /// band nobody had acknowledged — and the settings row went on saying
+    /// "confirmed" — while the control that would have said otherwise stayed
+    /// hidden for the life of the radio. (Bench report, 2026-11-01.)
+    #[test]
+    fn changing_the_transmit_band_list_withdraws_the_confirmation() {
+        let mut cfg = RadioConfig { tx_band_enable: Some(vec![Band::M20]), ..Default::default() };
+        cfg.tx_bands_confirmed = true;
+        cfg.set_tx_band(Band::M11, true);
+        assert!(cfg.tx_band_enable.as_ref().unwrap().contains(&Band::M11));
+        assert!(!cfg.tx_bands_confirmed, "a band the operator has not seen cannot be confirmed");
+
+        // Re-setting what is already there is not a change, so a row that
+        // redraws every frame cannot withdraw the confirmation on its own.
+        cfg.tx_bands_confirmed = true;
+        cfg.set_tx_band(Band::M11, true);
+        assert!(cfg.tx_bands_confirmed, "an unchanged list keeps its confirmation");
+    }
+
     use super::*;
 
     /// The SoapySDR block's defaults must mean "change nothing", because it
@@ -9338,5 +9590,57 @@ mod tests {
         assert_eq!(cal(-5), -30.0);
         assert_eq!(cal(40), 30.0, "a hand-edited file cannot go past +5");
         assert_eq!(cal(-40), -30.0, "nor past -5");
+    }
+
+    fn tx_list(bands: &[Band], confirmed: bool) -> RadioConfig {
+        RadioConfig {
+            tx_band_enable: Some(bands.to_vec()),
+            tx_bands_confirmed: confirmed,
+            ..RadioConfig::default()
+        }
+    }
+
+    /// One rule: ticked and validated = allowed, refused everywhere else.
+    #[test]
+    fn tx_is_allowed_only_on_ticked_and_validated_bands() {
+        let sw41 = 7_205_000.0; // broadcast "SW 41m"
+        let sw75 = 3_912_000.0; // broadcast "SW 75m"
+        // 11 m alone: CB only.
+        let cb = tx_list(&[Band::M11], true);
+        assert_eq!(cb.tx_block_reason(27_185_000.0), None);
+        assert_eq!(cb.tx_block_reason(7_074_000.0), Some(TxBlock::BandOff(Band::M40)));
+        assert!(cb.tx_block_reason(sw41).is_some() && cb.tx_block_reason(sw75).is_some());
+        // 11 m + 40 m: those two, nothing else.
+        let two = tx_list(&[Band::M11, Band::M40], true);
+        assert_eq!(two.tx_block_reason(27_185_000.0), None);
+        assert_eq!(two.tx_block_reason(7_074_000.0), None);
+        assert!(two.tx_block_reason(14_074_000.0).is_some());
+        // 11 m unticked: no CB.
+        let no_cb = tx_list(&[Band::M40], true);
+        assert!(no_cb.tx_block_reason(27_185_000.0).is_some());
+        // Unvalidated list: nothing at all.
+        let unvalidated = tx_list(&[Band::M11, Band::M40], false);
+        assert_eq!(unvalidated.tx_block_reason(7_074_000.0), Some(TxBlock::Unconfirmed));
+        assert_eq!(RadioConfig::default().tx_block_reason(7_074_000.0), Some(TxBlock::Unconfirmed));
+        // A listening band is a band like another: ticked and validated, the
+        // radio may transmit there; otherwise never.
+        let sw = tx_list(&[Band::Sw], true);
+        assert_eq!(sw.tx_block_reason(sw41), None);
+        // And the same answer as `tx_dial_allowed`.
+        for hz in [sw41, sw75, 7_074_000.0, 27_185_000.0, 35_000_000.0] {
+            for c in [&cb, &two, &no_cb, &unvalidated, &sw] {
+                assert_eq!(c.tx_block_reason(hz).is_none(), c.tx_dial_allowed(hz));
+            }
+        }
+    }
+
+    #[test]
+    fn set_tx_band_ticks_and_unticks() {
+        let mut c = RadioConfig::default();
+        c.set_tx_band(Band::M11, true);
+        c.set_tx_band(Band::M11, true);
+        assert_eq!(c.tx_band_enable, Some(vec![Band::M11]));
+        c.set_tx_band(Band::M11, false);
+        assert_eq!(c.tx_band_enable, Some(vec![]));
     }
 }
