@@ -284,6 +284,9 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
     let mut dropped_logged = 0u64;
     let mut since_drop_log = usize::MAX;
     let mut restarted_in_gap = false;
+    // The system this carrier was first proved as. A carrier does not change system, so a
+    // later proof of another one (a chance NXDN on a DMR repeater) does not change the label.
+    let mut carrier_system: Option<&'static str> = None;
     while let Ok(block) = rx.recv() {
         if shared.forget.swap(false, Ordering::Relaxed) {
             presence = Presence::default();
@@ -313,10 +316,12 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
             quiet = 0;
             digital_samples = 0;
             proved_here = false;
+            carrier_system = None;
             start_known = known.get(&freq).is_some_and(|t| t.elapsed().is_ok_and(|e| e < KNOWN_FOR));
         } else if !carrier {
             start_known = false;
             proved_here = false;
+            carrier_system = None;
         }
         a.clear();
         b.clear();
@@ -326,6 +331,9 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
         quiet = if done.proofs > 0 { 0 } else { quiet + block.len() };
         let proved = presence.update(block.len(), done.proofs);
         proved_here |= proved && carrier;
+        if proved && carrier && carrier_system.is_none() {
+            carrier_system = st.system;
+        }
         let mhz = freq as f64 / 1e6;
         // A second of carrier without a proof where digital is expected: the decoder is stuck
         // in a wrong frame (offline, a fresh one finds these signals at once), so it goes.
@@ -406,7 +414,10 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
         }
         // Not before the proof: a known channel waiting for it would show whatever the
         // decoder half-sees meanwhile.
-        let label = (digital && proved_here).then(|| label_for(&st, &shown));
+        let label = (digital && proved_here).then(|| match (carrier_system, st.system) {
+            (Some(was), Some(now)) if was != now => shown.clone().unwrap_or_else(|| was.to_string()),
+            _ => label_for(&st, &shown),
+        });
         if label != shown {
             if let Some(text) = &label {
                 let mhz = shared.freq_hz.load(Ordering::Relaxed) as f64 / 1e6;

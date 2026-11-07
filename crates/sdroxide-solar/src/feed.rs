@@ -822,6 +822,11 @@ const PSK_ACTIVITY_CACHE: &str = "psk-activity.xml";
 /// is well inside that, and the window the query asks for is fifteen.
 pub const PSK_ACTIVITY_PERIOD_S: i64 = 600;
 
+/// Extra wait after PSK Reporter answered 429 (too many requests), on top of the period.
+/// A failed fetch used to leave the cache's time alone, so the next caller asked again
+/// at once and kept the rate limit going: 35 refusals in a night here.
+const PSK_ACTIVITY_LIMITED_S: i64 = 1800;
+
 /// Global PSK Reporter activity per band, fetched if the cached copy has
 /// expired. The activity-mode sibling of [`band_activity_cached`]: same shape,
 /// same cache, same worker pattern.
@@ -860,7 +865,15 @@ pub fn psk_activity_cached() -> Option<indices::BandActivityTable> {
             read(&cache)
         }
         Err(e) => {
-            tracing::warn!("PSK activity fetch failed: {e}");
+            // Wait a whole period before the next try, and much longer when told to slow
+            // down; what was fetched last stays on show meanwhile.
+            let limited = e.to_string().contains("429");
+            let wait = if limited { PSK_ACTIVITY_LIMITED_S } else { 0 };
+            cache.touch(url, now_unix() + wait);
+            tracing::warn!(
+                "PSK activity fetch failed: {e}; next try in {} min",
+                (PSK_ACTIVITY_PERIOD_S + wait) / 60
+            );
             read(&cache)
         }
     }
