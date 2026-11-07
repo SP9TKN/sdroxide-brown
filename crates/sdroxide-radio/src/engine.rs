@@ -3096,6 +3096,10 @@ struct TsSent {
     mem: Option<u32>,
     gain: Option<f32>,
     open: bool,
+    /// The transmission open now: whether the speech detector scored it, and
+    /// whether it heard a voice in it.
+    scored: bool,
+    speech: bool,
 }
 
 struct Engine {
@@ -13039,7 +13043,27 @@ impl Engine {
         } else {
             String::new()
         };
-        let heard = (!open && self.ts_sent.open).then(|| self.dsd.heard_speech()).flatten();
+        // What the transmission was, for its line in the buffer's list: digital
+        // with or without speech (the decoder), else analog with or without a
+        // voice (the speech detector, run while the squelch is open).
+        if open && !self.ts_sent.open {
+            self.ts_sent.scored = false;
+            self.ts_sent.speech = false;
+        }
+        if open && let Some(chain) = self.main.as_ref() && chain.voice_armed {
+            self.ts_sent.scored = true;
+            self.ts_sent.speech |= chain.voice_speaking();
+        }
+        let kind = if !open && self.ts_sent.open {
+            match self.dsd.heard_speech() {
+                Some(true) => Some("voice"),
+                Some(false) => Some("data"),
+                None if self.ts_sent.scored => Some(if self.ts_sent.speech { "speech" } else { "quiet" }),
+                None => None,
+            }
+        } else {
+            None
+        };
         let Some(rec) = self.timeshift.as_mut() else { return };
         if retuned {
             let tune = crate::timeshift::format::Tune {
@@ -13052,12 +13076,21 @@ impl Engine {
             };
             if rec.send(crate::timeshift::Msg::Tune(tune)) {
                 self.ts_sent =
-                    TsSent { told: true, center, dial, mode: Some(mode), mem, gain, open: self.ts_sent.open };
+                    TsSent {
+                        told: true,
+                        center,
+                        dial,
+                        mode: Some(mode),
+                        mem,
+                        gain,
+                        open: self.ts_sent.open,
+                        scored: self.ts_sent.scored,
+                        speech: self.ts_sent.speech,
+                    };
             }
         }
-        // A digital transmission is marked with whether speech was heard in it.
-        if let Some(speech) = heard {
-            rec.send(crate::timeshift::Msg::Kind(if speech { "voice" } else { "data" }));
+        if let Some(kind) = kind {
+            rec.send(crate::timeshift::Msg::Kind(kind));
         }
         if open != self.ts_sent.open && rec.send(crate::timeshift::Msg::Gate(open)) {
             self.ts_sent.open = open;
@@ -17382,7 +17415,20 @@ impl Engine {
     /// Whether the receive chain should score this block. False when the audio
     /// arrives from the rig instead: that is `play_rx_audio`'s to score.
     fn wants_chain_voice(&self) -> bool {
-        self.voice_gate() == VoiceGate::Running && !self.audio_mode && !self.caps.rx_audio_external
+        (self.voice_gate() == VoiceGate::Running || self.ts_wants_voice())
+            && !self.audio_mode
+            && !self.caps.rx_audio_external
+    }
+
+    /// The I/Q buffer marks each analog transmission with whether a voice was
+    /// heard in it, so the speech detector also runs while the squelch is open
+    /// on a receiver that records its buffer — only then, as it costs a
+    /// transform every twenty milliseconds. Its reading reaches the scanner
+    /// only when the scanner's own voice gate runs.
+    fn ts_wants_voice(&self) -> bool {
+        self.timeshift.is_some()
+            && matches!(self.state.rx[0].mode, Mode::Nfm | Mode::Am | Mode::Sam)
+            && self.main.as_ref().is_some_and(|m| m.sq_open)
     }
 
     /// Whether `play_rx_audio` should score the rig's own audio.

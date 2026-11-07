@@ -50,8 +50,9 @@ pub enum Msg {
     Tune(Tune),
     /// The squelch opened (`true`) or closed.
     Gate(bool),
-    /// What the transmission closing next was: "voice" or "data" (digital,
-    /// no speech heard). Sent just before its `Gate(false)`.
+    /// What the transmission closing next was: digital "voice" or "data" (no
+    /// speech heard), analog "speech" or "quiet" (no voice heard). Sent just
+    /// before its `Gate(false)`.
     Kind(&'static str),
 }
 

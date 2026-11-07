@@ -41,6 +41,10 @@ pub struct TimeShiftConfig {
     /// (data and control bursts) off the buffer's list and timeline. They are
     /// still recorded, and marked so: turned off, they show again.
     pub hide_voiceless: bool,
+    /// Leave the analog (FM, AM) transmissions in which the speech detector
+    /// heard no voice (a carrier, a kerchunk, noise, a tone, a data burst) off
+    /// the buffer's list and timeline. Still recorded, and marked so.
+    pub hide_quiet: bool,
 }
 
 impl Default for TimeShiftConfig {
@@ -51,6 +55,7 @@ impl Default for TimeShiftConfig {
             hours: 24,
             mode: TimeShiftMode::Continuous,
             hide_voiceless: false,
+            hide_quiet: false,
         }
     }
 }

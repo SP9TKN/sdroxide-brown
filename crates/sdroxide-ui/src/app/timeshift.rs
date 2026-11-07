@@ -29,6 +29,8 @@ pub(in crate::app) struct Mark {
     pub name: String,
     /// Digital with no speech heard in it (the fifth column says "data").
     pub data: bool,
+    /// Analog with no voice heard in it (the fifth column says "quiet").
+    pub quiet: bool,
 }
 
 /// The lines of `transmissions.tsv`: start and end in Unix ms, the dial in Hz,
@@ -40,12 +42,15 @@ pub(in crate::app) fn parse_marks(text: &str) -> Vec<Mark> {
             let start: i64 = it.next()?.parse().ok()?;
             let end: i64 = it.next()?.parse().ok()?;
             let dial: f64 = it.next()?.parse().ok()?;
+            let name = it.next().unwrap_or("").trim().to_string();
+            let kind = it.next().unwrap_or("").trim();
             Some(Mark {
                 start_s: start as f64 / 1000.0,
                 end_s: end as f64 / 1000.0,
                 dial_hz: dial,
-                name: it.next().unwrap_or("").trim().to_string(),
-                data: it.next().is_some_and(|k| k.trim() == "data"),
+                name,
+                data: kind == "data",
+                quiet: kind == "quiet",
             })
         })
         .collect()
@@ -182,8 +187,8 @@ impl SdroxideApp {
         let text = std::fs::read_to_string(dir.join("transmissions.tsv")).unwrap_or_default();
         let mut marks = parse_marks(&text);
         // Left off the list, the timeline and the steps, as the receiver's settings say.
-        if cfg.hide_voiceless {
-            marks.retain(|m| !m.data);
+        if cfg.hide_voiceless || cfg.hide_quiet {
+            marks.retain(|m| !(cfg.hide_voiceless && m.data) && !(cfg.hide_quiet && m.quiet));
         }
         self.timeshift_ui.marks = marks;
     }
@@ -629,6 +634,8 @@ impl SdroxideApp {
         });
         ui.checkbox(&mut cfg.hide_voiceless, tr!("timeshift-hide-voiceless"))
             .on_hover_text(tr!("timeshift-hide-voiceless-hint"));
+        ui.checkbox(&mut cfg.hide_quiet, tr!("timeshift-hide-quiet"))
+            .on_hover_text(tr!("timeshift-hide-quiet-hint"));
         if rate > 96_000.0 {
             let raw = rate * 2.0 * cfg.hours() as f64 * 3600.0;
             let text = if ratio_now > 0.0 {
@@ -726,6 +733,8 @@ mod tests {
         assert_eq!(marks.len(), 2);
         assert_eq!(marks[1].name, "SR9US [DMR]");
         assert!(marks[1].data && !marks[0].data);
+        let quiet = parse_marks("1000\t3000\t145500000\tSR9P\tquiet\n");
+        assert!(quiet[0].quiet && !quiet[0].data && quiet[0].name == "SR9P");
         assert_eq!(marks[0].start_s, 1.0);
         // Forward from before the first, and from inside it.
         assert_eq!(neighbour(&marks, 0.0, true).map(|m| m.start_s), Some(1.0));

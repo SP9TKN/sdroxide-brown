@@ -538,8 +538,9 @@ pub struct MarkLine {
     pub end_ms: i64,
     pub dial_hz: f64,
     pub name: String,
-    /// Digital ones only: "voice", or "data" when no speech was heard. Empty
-    /// for the rest, and on lines written before it was kept.
+    /// Digital: "voice", or "data" when no speech was heard; analog: "speech",
+    /// or "quiet" when the speech detector heard no voice. Empty when neither
+    /// could say, and on lines written before it was kept.
     pub kind: String,
 }
 

@@ -2264,8 +2264,11 @@ use sdroxide_types::{
 /// v280: `TimeShiftConfig` gains `hide_voiceless: bool` last (digital
 /// transmissions with no speech left off the buffer's list). A downstream
 /// (fork) change. `PROTO_VERSION` 279 -> 280, `VERSION_BYTE` 0x63 -> 0x64.
-pub const PROTO_VERSION: u16 = 280;
-const VERSION_BYTE: u8 = 0x64;
+/// v281: `TimeShiftConfig` gains `hide_quiet: bool` last (analog transmissions
+/// with no speech left off the buffer's list). A downstream (fork) change.
+/// `PROTO_VERSION` 280 -> 281, `VERSION_BYTE` 0x64 -> 0x65.
+pub const PROTO_VERSION: u16 = 281;
+const VERSION_BYTE: u8 = 0x65;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {
