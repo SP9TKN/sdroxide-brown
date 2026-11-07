@@ -725,6 +725,11 @@ fn dispatch(
                 // `g TS SEEK <s>`, `g TS PAUSE <0|1>` and `g TS LISTEN <s>` steer it;
                 // LISTEN keeps it playing for that long, renewed while the page listens,
                 // so a page that goes away without a word lets it stop by itself.
+                "TS" if matches!(args.get(1).map(|s| s.to_ascii_uppercase()).as_deref(), Some("ON" | "OFF")) => {
+                    // Switching the playback radio on or off works while it is off.
+                    let on = args[1].eq_ignore_ascii_case("ON");
+                    cmds.push(Command::Playback(PlaybackCommand::Power(on)));
+                }
                 "TS" => {
                     let Some(ts) = st.timeshift else { return out.finish(ENAVAIL, false) };
                     let num = |i: usize| args.get(i).and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite());
@@ -1286,6 +1291,9 @@ mod tests {
         assert_eq!(run_with("g TS PAUSE 1", &s, &cfg).1, vec![Command::Playback(PlaybackCommand::Pause(true))]);
         assert_eq!(run_with("g TS LISTEN 15", &s, &cfg).1, vec![Command::Playback(PlaybackCommand::Listen(15.0))]);
         assert_eq!(run_with("g TS SEEK x", &s, &cfg).0, "RPRT -1\n");
+        // On and off work with the playback switched off, too.
+        assert_eq!(run("g TS ON").1, vec![Command::Playback(PlaybackCommand::Power(true))]);
+        assert_eq!(run("g TS off").1, vec![Command::Playback(PlaybackCommand::Power(false))]);
     }
 
     /// A memory already skipped stays where it is in the skip list.

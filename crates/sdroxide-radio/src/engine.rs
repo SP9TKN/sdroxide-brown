@@ -12593,6 +12593,14 @@ impl Engine {
                 self.ts_ui_hold = h;
                 self.apply_ts_hold();
             }
+            PlaybackCommand::Power(on) => {
+                let id = self.store.radio_id();
+                match sdroxide_config::set_radio_enabled(id, on) {
+                    Ok(()) => info!(radio = id, "switched {} from rigctld (web page)", if on { "on" } else { "off" }),
+                    Err(e) => warn!(radio = id, "switching from rigctld: {e}"),
+                }
+                self.reopen_source();
+            }
             PlaybackCommand::Listen(secs) => {
                 self.ts_web_until = (secs > 0.0)
                     .then(|| Instant::now() + Duration::from_secs_f64(secs.min(120.0)));

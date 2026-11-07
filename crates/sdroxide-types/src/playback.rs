@@ -178,6 +178,11 @@ pub enum PlaybackCommand {
     /// every few seconds while it listens, so a page that goes away without a
     /// word lets the playback stop by itself. Appended last: this enum rides the wire.
     Listen(f64),
+    /// Switch this radio on or off, the way the radio strip's button does: its
+    /// switch in the roster, and its source opened again. The scanner's web page
+    /// switches a buffer playback on only while it listens. Appended last: this
+    /// enum rides the wire.
+    Power(bool),
 }
 
 /// Where playback is, for the transport bar. `None` on the state when nothing

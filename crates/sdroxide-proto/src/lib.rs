@@ -2258,8 +2258,11 @@ use sdroxide_types::{
 /// v278: `PlaybackCommand::Listen` appended (a buffer playback kept going for the
 /// scanner's web page, for a few seconds at a time). A downstream (fork) change.
 /// `PROTO_VERSION` 277 -> 278, `VERSION_BYTE` 0x61 -> 0x62.
-pub const PROTO_VERSION: u16 = 278;
-const VERSION_BYTE: u8 = 0x62;
+/// v279: `PlaybackCommand::Power` appended (the web page switches a buffer
+/// playback radio on and off). A downstream (fork) change.
+/// `PROTO_VERSION` 278 -> 279, `VERSION_BYTE` 0x62 -> 0x63.
+pub const PROTO_VERSION: u16 = 279;
+const VERSION_BYTE: u8 = 0x63;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {
