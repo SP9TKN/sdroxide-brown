@@ -327,6 +327,8 @@ fn main() -> anyhow::Result<()> {
         sdroxide_types::set_region(settings.region);
         sdroxide_types::set_cb_plan(settings.cb_plan);
         sdroxide_config::set_rx_leveler(settings.rx_leveler);
+        sdroxide_config::set_air_gaps(settings.air_gaps);
+        sdroxide_config::set_air_rumble(settings.air_rumble);
     }
 
     if cli.probe {

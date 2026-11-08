@@ -1267,7 +1267,7 @@ impl RxChain {
         }
         // What is left between the words of an airband transmission goes down too, behind
         // the noise reduction and ahead of the recorder's tap.
-        if self.air && matches!(self.mode, Mode::Am | Mode::Sam) {
+        if self.air && matches!(self.mode, Mode::Am | Mode::Sam) && sdroxide_config::air_gaps() {
             self.gap.set_rate(demod.audio_rate());
             self.gap.process(&mut self.audio_buf);
         } else {
@@ -6675,7 +6675,7 @@ impl Engine {
         let air = in_air_band(self.state.rx_freq_hz());
         if let Some(main) = self.main.as_mut() {
             if let Some(d) = main.demod.as_mut() {
-                d.set_speech_band(air);
+                d.set_speech_band(air && sdroxide_config::air_rumble());
             }
             main.air = air;
             // Four disjoint fields, so the chain's own borrow and the buffers

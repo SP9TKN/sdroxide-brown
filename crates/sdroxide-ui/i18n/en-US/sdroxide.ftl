@@ -5408,6 +5408,12 @@ settings-audio-microphone-note = The microphone is what carries your voice out w
 settings-audio-leveler = Level the voices
 settings-audio-leveler-why = Brings every correspondent to the same loudness, analog and decoded digital voice alike, so a weak station is not lost and a loud one does not blast. Speech modes only (FM, AM, SSB); the volume knob still sets how loud that is.
 settings-audio-leveler-on = Same loudness for every station
+settings-audio-air-gaps = Quieter gaps between words on airband AM
+settings-audio-air-gaps-why = Turns down what a cockpit leaves on the carrier between words (engine, wind), about 5 dB. Its gain opening and closing around the words can be heard; off by default.
+settings-audio-air = Airband AM
+settings-audio-air-why = Two treatments for aircraft voice on AM (108-137 MHz and 225-400 MHz). Each takes effect at once, so they can be compared on the same transmission.
+settings-audio-air-rumble = Take out the engine rumble below the voice
+settings-audio-air-rumble-why = A high-pass below the 300-2500 Hz the aircraft sends speech in: the cockpit's engine and propeller hum goes, the voice stays. On by default.
 settings-audio-stream-out = Stream the audio out
 
 settings-audio-stream-out-why = Send what this radio receives to another program over the network — a decoder, a recorder, a second machine — without going through a sound card.

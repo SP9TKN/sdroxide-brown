@@ -260,6 +260,13 @@ pub struct Settings {
     /// Bring every correspondent to one loudness (Settings, Audio). On by
     /// default: a scanner hears stations far apart in level.
     pub rx_leveler: bool,
+    /// Turn the gaps between words down on airband AM (Settings, Audio). Off by
+    /// default: it buys about 5 dB of quieter gaps, and its gain opening and
+    /// closing around the words can be heard.
+    pub air_gaps: bool,
+    /// Take the cockpit's engine rumble out below the voice on airband AM
+    /// (Settings, Audio). On by default.
+    pub air_rumble: bool,
     /// Where audio recordings and raw I/Q captures are written, or `None` for
     /// the default (the user's music folder, `<Music>/sdroxide`, or the config
     /// directory's `recordings` when the platform has no music folder).
@@ -324,6 +331,8 @@ impl Default for Settings {
             cb_plan: sdroxide_types::CbPlan::default(),
             cb_tx_allowed: false,
             rx_leveler: true,
+            air_gaps: false,
+            air_rumble: true,
             recordings_dir: None,
             ui: sdroxide_types::UiSettings::default(),
             remote_access: sdroxide_types::RemoteAccess::default(),
@@ -390,6 +399,44 @@ pub fn set_rx_leveler(on: bool) {
 pub fn save_rx_leveler(on: bool) -> Result<(), ConfigError> {
     let mut s = Settings::load();
     s.rx_leveler = on;
+    s.save()
+}
+
+static AIR_GAPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether airband AM's gaps between words are turned down. Read every block.
+pub fn air_gaps() -> bool {
+    AIR_GAPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Adopt the gaps setting: at startup from the file, and from the Audio tab.
+pub fn set_air_gaps(on: bool) {
+    AIR_GAPS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Persist the gaps setting, preserving every other one. It does not apply it.
+pub fn save_air_gaps(on: bool) -> Result<(), ConfigError> {
+    let mut s = Settings::load();
+    s.air_gaps = on;
+    s.save()
+}
+
+static AIR_RUMBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether airband AM's engine rumble below the voice is filtered out. Read every block.
+pub fn air_rumble() -> bool {
+    AIR_RUMBLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Adopt the rumble filter setting: at startup from the file, and from the Audio tab.
+pub fn set_air_rumble(on: bool) {
+    AIR_RUMBLE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Persist the rumble filter setting, preserving every other one. It does not apply it.
+pub fn save_air_rumble(on: bool) -> Result<(), ConfigError> {
+    let mut s = Settings::load();
+    s.air_rumble = on;
     s.save()
 }
 

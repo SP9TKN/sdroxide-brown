@@ -309,6 +309,29 @@ impl SdroxideApp {
                 eprintln!("failed to save the leveler setting: {e}");
             }
         }
+        section(ui, &tr!("settings-audio-air"), &tr!("settings-audio-air-why"));
+        let mut rumble = sdroxide_config::air_rumble();
+        if ui
+            .checkbox(&mut rumble, tr!("settings-audio-air-rumble"))
+            .on_hover_text(tr!("settings-audio-air-rumble-why"))
+            .changed()
+        {
+            sdroxide_config::set_air_rumble(rumble);
+            if let Err(e) = sdroxide_config::save_air_rumble(rumble) {
+                eprintln!("failed to save the airband rumble setting: {e}");
+            }
+        }
+        let mut gaps = sdroxide_config::air_gaps();
+        if ui
+            .checkbox(&mut gaps, tr!("settings-audio-air-gaps"))
+            .on_hover_text(tr!("settings-audio-air-gaps-why"))
+            .changed()
+        {
+            sdroxide_config::set_air_gaps(gaps);
+            if let Err(e) = sdroxide_config::save_air_gaps(gaps) {
+                eprintln!("failed to save the airband gaps setting: {e}");
+            }
+        }
     }
 
     /// This radio's sound card: what comes in from the rig, what goes out to it.
