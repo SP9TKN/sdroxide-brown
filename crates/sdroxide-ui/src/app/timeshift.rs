@@ -85,8 +85,12 @@ pub(in crate::app) struct TimeShiftUi {
     /// A time (Unix seconds) clicked on the timeline, and when: the list keeps
     /// scrolling to it for a moment, while the seek lands and the window follows.
     scroll_to: Option<(f64, Instant)>,
-    /// The transmission the list was last scrolled to (its start), marked in it.
-    picked: Option<f64>,
+    /// The transmission framed in the list last frame (its start): where the
+    /// timeline's line is.
+    framed: Option<f64>,
+    /// The list's scroll offset and height as last drawn, to tell whether the
+    /// framed row is in sight.
+    list_view: Option<(f32, f32)>,
     /// What the settings page last learnt about the chosen folder's drive,
     /// and when — asked again every few seconds, not every frame.
     #[cfg(not(target_arch = "wasm32"))]
@@ -464,43 +468,66 @@ impl SdroxideApp {
             return;
         }
         let mut area = egui::ScrollArea::vertical().id_salt("timeshift-list").max_height(180.0).auto_shrink([false, true]);
-        // After a click on the timeline: kept scrolled to the transmission
-        // nearest that time for a moment, while the seek lands and a zoomed
-        // window moves to it.
-        if let Some((to, when)) = ts.scroll_to {
-            if when.elapsed() > Duration::from_millis(1500) {
-                ts.scroll_to = None;
-            }
-            let off = |m: &Mark| if to >= m.start_s && to <= m.end_s { 0.0 } else { (m.start_s - to).abs().min((m.end_s - to).abs()) };
-            if let Some((k, &i)) = rows.iter().enumerate().min_by(|x, y| off(&ts.marks[*x.1]).total_cmp(&off(&ts.marks[*y.1])))
-            {
-                ts.picked = Some(ts.marks[i].start_s);
-                let pitch = ROW + ui.spacing().item_spacing.y;
-                area = area.vertical_scroll_offset((k as f32 * pitch - 90.0 + ROW / 2.0).max(0.0));
-            }
+        // One mark only, a frame, where the timeline's line is: the transmission
+        // playing, or between transmissions the nearest one. For a moment after a
+        // click on the timeline or on a row, the one nearest the click instead,
+        // kept centred while the seek lands and a zoomed window moves to it.
+        if ts.scroll_to.is_some_and(|(_, when)| when.elapsed() > Duration::from_millis(1500)) {
+            ts.scroll_to = None;
         }
-        let picked = ts.picked;
+        let reference = ts.scroll_to.map_or(at, |(to, _)| to);
+        let off = |m: &Mark| {
+            if reference < m.start_s {
+                m.start_s - reference
+            } else if reference > m.end_s {
+                reference - m.end_s
+            } else {
+                0.0
+            }
+        };
+        let framed = rows
+            .iter()
+            .enumerate()
+            .min_by(|x, y| off(&ts.marks[*x.1]).total_cmp(&off(&ts.marks[*y.1])))
+            .map(|(k, &i)| (k, ts.marks[i].start_s));
+        if let Some((k, start)) = framed {
+            let top = k as f32 * (ROW + ui.spacing().item_spacing.y);
+            let moved = ts.framed != Some(start);
+            let out_of_sight = ts.list_view.is_some_and(|(o, h)| top < o || top + ROW > o + h);
+            // Centred after a click; otherwise brought into sight only when the
+            // frame moves on and has gone out of it, so a list being browsed stays put.
+            if ts.scroll_to.is_some() || (moved && out_of_sight) {
+                area = area.vertical_scroll_offset((top - 90.0 + ROW / 2.0).max(0.0));
+            }
+            ts.framed = Some(start);
+        }
+        let framed = framed.map(|(_, start)| start);
         let marks = &ts.marks;
-        area.show_rows_themed(ui, ROW, rows.len(), |ui, range| {
+        let mut clicked = None;
+        let out = area.show_rows_themed(ui, ROW, rows.len(), |ui, range| {
             for k in range {
                 let i = rows[k];
                 let m = &marks[i];
                 let (r, resp) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
                 let p = ui.painter_at(r);
-                if picked == Some(m.start_s) {
-                    p.rect_filled(r, 2.0, crate::theme::ALERT().gamma_multiply(0.30));
-                } else if resp.hovered() {
+                if resp.hovered() {
                     p.rect_filled(r, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
                 } else if k % 2 == 1 {
                     p.rect_filled(r, 0.0, ui.visuals().faint_bg_color);
                 }
-                let here = at >= m.start_s - 0.5 && at <= m.end_s + 0.5;
+                if framed == Some(m.start_s) {
+                    p.rect_stroke(
+                        r.shrink(1.0),
+                        2.0,
+                        egui::Stroke::new(2.0, crate::theme::ALERT()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 let text = ui.visuals().text_color();
                 let y = r.center().y;
                 let mono = egui::FontId::monospace(11.0);
-                let (when_colour, when_x) = (if here { crate::theme::ALERT() } else { text }, r.left() + 4.0);
-                p.text(egui::pos2(when_x, y), egui::Align2::LEFT_CENTER, local(m.start_s, true), mono.clone(), when_colour);
+                p.text(egui::pos2(r.left() + 4.0, y), egui::Align2::LEFT_CENTER, local(m.start_s, true), mono.clone(), text);
                 p.text(
                     egui::pos2(r.left() + 116.0, y),
                     egui::Align2::LEFT_CENTER,
@@ -524,9 +551,14 @@ impl SdroxideApp {
                 );
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     cmds.push(Command::Playback(PlaybackCommand::Seek((m.start_s - oldest - 0.5).clamp(0.0, total))));
+                    clicked = Some(m.start_s);
                 }
             }
         });
+        ts.list_view = Some((out.state.offset.y, out.inner_rect.height()));
+        if let Some(start) = clicked {
+            ts.scroll_to = Some((start, Instant::now()));
+        }
     }
 
     /// The I/Q buffer section of this receiver's Audio settings.
