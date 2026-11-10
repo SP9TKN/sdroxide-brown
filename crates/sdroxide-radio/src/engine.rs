@@ -15846,6 +15846,11 @@ impl Engine {
         }
         // The scanner would take the receiver off the bird.
         self.stop_scan_for_operator();
+        // A repeater shift left from the last channel would put a transmitter
+        // somewhere the satellite is not, and draws a TX marker that means
+        // nothing here: the lock's own uplink is the transmit side.
+        self.state.repeater.shift = sdroxide_types::Shift::Simplex;
+        self.state.repeater.auto = false;
         self.update_tuning();
         self.emit_state();
         self.poll_sat_track();

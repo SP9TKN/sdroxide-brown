@@ -1024,6 +1024,13 @@ impl SdroxideApp {
     /// [`SSTV_VIEW_SPAN_HZ`]. Called when the mode *becomes* SSTV, never per
     /// frame, so the operator's own zoom afterwards stands.
     pub(in crate::app) fn fit_sstv_view(&mut self) {
+        // FM SSTV on an I/Q receiver: the whole FM signal round the dial.
+        if self.state.rx[0].mode == Mode::SstvFm && !self.caps.as_ref().is_some_and(|c| c.audio_mode) {
+            let dev = self.dev_span();
+            let span = if dev > 0.0 { SSTV_FM_VIEW_SPAN_HZ.min(dev) } else { SSTV_FM_VIEW_SPAN_HZ };
+            self.view.fit(self.state.active_freq_hz(), span);
+            return;
+        }
         if let Some((centre, span)) =
             sstv_audio_window(self.state.rx[0].mode, self.state.active_freq_hz())
         {
@@ -1280,6 +1287,12 @@ fn focus_hz(mode: Mode, dial_hz: f64, audio_hz: f32, cw_qrg: bool, audio_front_e
     // Kept here rather than as a `standard_tone_offset_hz` because this is a
     // **view** question, not a logging or transmit one: the contact's frequency
     // for SSTV is the dial, and `on_air_hz` is the answer the log reads.
+    // FM SSTV on an I/Q receiver: the signal is an FM carrier centred on the
+    // dial, its tones inside the deviation, so the dial is the middle. Only a
+    // demodulated-audio rig shows the tones beside it (SP9TKN, 2026-11-10).
+    if mode == Mode::SstvFm && !audio_front_end {
+        return dial_hz;
+    }
     if mode.is_sstv() {
         return if mode.is_lower_sideband_at(dial_hz) {
             dial_hz - SSTV_TONE_HZ
@@ -1346,6 +1359,10 @@ pub(in crate::app) const SSTV_TONE_HZ: f64 = 1750.0;
 /// as much again either side, so a neighbouring picture shows at the edges.
 /// One value for every front end and every build.
 const SSTV_VIEW_SPAN_HZ: f64 = 3000.0;
+
+/// The view FM SSTV opens at on an I/Q receiver: the FM signal (some 12-16 kHz
+/// with its deviation) with room either side, centred on the dial.
+const SSTV_FM_VIEW_SPAN_HZ: f64 = 25_000.0;
 
 /// The display span from the two numbers the state carries: the rate, and the
 /// part of it the front end leaves usable (`0.0` when it has no opinion, which

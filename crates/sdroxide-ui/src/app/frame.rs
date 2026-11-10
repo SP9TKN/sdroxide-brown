@@ -2488,6 +2488,7 @@ impl SdroxideApp {
         let mem = self.memory_overlay();
         // The tuning cursor: CW's pitch marker, or the digital mode's offset.
         // Voice modes get none — there is no agreed dial to park a signal on.
+        let audio_rig = self.caps.as_ref().is_some_and(|c| c.audio_mode);
         let cursor = if mode == Mode::Cw {
             Some(spectrum_view::AudioCursor {
                 hz: self.cw_pitch_hz(),
@@ -2498,7 +2499,13 @@ impl SdroxideApp {
                 line_on_cursor: self.ui_settings.cw_qrg,
                 center_on_cursor: self.ui_settings.cw_qrg,
                 center_offset_hz: None,
+                audio_axis: false,
             })
+        } else if mode == Mode::SstvFm && !audio_rig {
+            // FM SSTV on an I/Q receiver: the signal is centred on the dial and
+            // there is no tone offset to mark, so no cursor and CTR keeps the dial
+            // in the middle (see `focus_hz`).
+            None
         } else if mode.has_bottom_panel() {
             // **SSTV.** Its view is anchored on the
             // picture rather than on the tone it happens to be carrying, and CTR
@@ -2547,6 +2554,9 @@ impl SdroxideApp {
                     || mode.holds_audio_centre(),
                 // FT8 and co: the middle of the decode band, not the dial.
                 center_offset_hz: mode.audio_band_centre_hz().map(|c| side * c),
+                // FM SSTV on a demodulated-audio rig: the panadapter shows sound,
+                // so its scale reads audio Hz with the SSTV tones marked.
+                audio_axis: mode == Mode::SstvFm && audio_rig,
             })
         } else {
             None

@@ -2415,6 +2415,11 @@ impl SdroxideApp {
 
     /// The VFO that is *not* being tuned, as a MHz label.
     fn inactive_vfo_label(&self) -> String {
+        // A receive-only satellite lock has no other side of the link: VFO B is
+        // a leftover figure there, so none is shown (SP9TKN, 2026-11-10).
+        if self.sat_track.as_ref().is_some_and(|t| t.uplink_hz.is_none()) {
+            return String::new();
+        }
         let mut hz = match self.state.active_vfo {
             Vfo::A => self.state.vfo_b_hz,
             Vfo::B => self.state.vfo_a_hz,

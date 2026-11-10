@@ -1414,6 +1414,9 @@ pub struct AudioCursor {
     /// fixed figure that never chases the transmit tone. Wins over
     /// `center_on_cursor`. See `Mode::audio_band_centre_hz`.
     pub center_offset_hz: Option<f32>,
+    /// Label the scale in audio Hz from the dial, with the SSTV tones marked:
+    /// a demodulated-audio rig in FM SSTV, whose panadapter shows sound.
+    pub audio_axis: bool,
 }
 
 /// The panadapter: spectrum trace, frequency scale and waterfall, with the
@@ -2498,7 +2501,8 @@ pub fn show_ext(
             painter.add(Shape::line(pts, Stroke::new(1.0, Color32::from_rgb(120, 220, 255))));
         }
     }
-    draw_scale(&painter, view, &scale_rect, sat_bands);
+    let audio_zero = cursor.filter(|c| c.audio_axis).map(|_| state.active_freq_hz());
+    draw_scale(&painter, view, &scale_rect, sat_bands, audio_zero);
 
     // Resize grip: a short centred handle in the scale strip, brightening when
     // hovered/dragged, so the divider is discoverable.
@@ -3524,8 +3528,14 @@ fn draw_scale(
     view: &ViewState,
     rect: &Rect,
     sat_bands: &[sdroxide_types::SatBand],
+    audio_zero: Option<f64>,
 ) {
     painter.rect_filled(*rect, 0.0, Color32::from_gray(20));
+    if let Some(zero) = audio_zero {
+        draw_audio_scale(painter, view, rect, zero);
+        draw_sat_bands(painter, view, rect, sat_bands);
+        return;
+    }
     let step = freq_grid_step_for_width(view.view_lo_hz, view.view_hi_hz, rect.width());
     // Unlabelled ticks between the labelled ones, the way the full-band strip
     // above already draws its scale. A label every hundred points is as many
@@ -3555,6 +3565,36 @@ fn draw_scale(
         );
     }
     draw_sat_bands(painter, view, rect, sat_bands);
+}
+
+/// The scale in audio Hz from the dial (`zero`), for a demodulated-audio rig in
+/// FM SSTV: what the panadapter shows there is sound, so an RF figure under it
+/// misleads. The SSTV tones are marked — sync 1200, black 1500, white 2300 Hz.
+fn draw_audio_scale(painter: &egui::Painter, view: &ViewState, rect: &Rect, zero: f64) {
+    let (lo, hi) = (view.view_lo_hz - zero, view.view_hi_hz - zero);
+    let step = freq_grid_step_for_width(lo, hi, rect.width());
+    let font = FontId::monospace(10.0 * crate::theme::panadapter_font_scale());
+    for off in gridlines_at(lo, hi, minor_grid_step(step)) {
+        painter.vline(
+            view.freq_to_x(zero + off, rect),
+            egui::Rangef::new(rect.top(), rect.top() + 3.0),
+            Stroke::new(1.0, crate::theme::scope_gray(80)),
+        );
+    }
+    for off in gridlines_at(lo, hi, step) {
+        let x = view.freq_to_x(zero + off, rect);
+        painter.vline(x, egui::Rangef::new(rect.top(), rect.top() + 5.0), Stroke::new(1.0, crate::theme::scope_gray(120)));
+        painter.text(pos2(x, rect.center().y + 2.0), Align2::CENTER_CENTER, format!("{off:.0} Hz"), font.clone(), crate::theme::scope_gray(190));
+    }
+    for (hz, what) in [(1200.0, "sync"), (1500.0, "1500"), (2300.0, "2300")] {
+        if hz < lo || hz > hi {
+            continue;
+        }
+        let x = view.freq_to_x(zero + hz, rect);
+        let col = Color32::from_rgb(120, 220, 255);
+        painter.vline(x, rect.y_range(), Stroke::new(1.0, col));
+        painter.text(pos2(x + 2.0, rect.top() + 1.0), Align2::LEFT_TOP, what, FontId::monospace(9.0), col);
+    }
 }
 
 /// A locked satellite's transponder bands along the top of the scale.
