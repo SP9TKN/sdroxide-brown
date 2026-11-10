@@ -231,6 +231,11 @@ pub fn received_at(kind: ImageKind, name: &str) -> Option<i64> {
         // 2026-11-04).
         ImageKind::Sstv => {
             let rest = name.strip_prefix("sstv-")?;
+            // `sstv-r<radio>-<ms>.png`: the receiver's tag goes first.
+            let rest = match sstv_radio_of(name) {
+                Some(_) => rest.split_once('-')?.1,
+                None => rest,
+            };
             let digits = rest.strip_suffix(".png").or_else(|| rest.strip_suffix(".PNG"))?;
             let digits = match digits.rsplit_once('-') {
                 // Only a `-N` counter is dropped: the digits before it are the
@@ -242,6 +247,15 @@ pub fn received_at(kind: ImageKind, name: &str) -> Option<i64> {
         }
         ImageKind::Wefax => crate::WefaxChartMeta::from_file_name(name).map(|m| m.unix),
     }
+}
+
+/// The receiver an SSTV picture was decoded on, from its file name
+/// (`sstv-r<radio>-<unix ms>.png`); `None` for a name without the tag, as every
+/// picture saved before the tag was.
+pub fn sstv_radio_of(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("sstv-r")?;
+    let (id, _) = rest.split_once('-')?;
+    id.parse().ok()
 }
 
 /// Accept a file name from a client, or refuse it.

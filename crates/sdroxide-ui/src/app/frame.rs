@@ -2657,14 +2657,16 @@ impl SdroxideApp {
             // the over is on the uplink, and the engine frames it there: the
             // panadapter moves with it — its centre, the dial and the view —
             // and comes back to the downlink at the same span when it ends.
-            let sat = self
-                .sat_track
-                .as_ref()
-                .filter(|t| t.corrections_active)
-                .filter(|_| self.caps.as_ref().is_some_and(|c| c.audio_mode));
+            //
+            // On an I/Q receiver the engine rides the correction on its DDC, so
+            // the dial and its passband are drawn at the corrected downlink as
+            // well: the line stands where the receiver listens, which is where
+            // the signal is, and matches the readout (SP9TKN, 2026-11-10).
+            let sat = self.sat_track.as_ref().filter(|t| t.corrections_active);
+            let audio_rig = self.caps.as_ref().is_some_and(|c| c.audio_mode);
             let on_air = self.state.tx.ptt || self.state.tx.tune || self.state.tx.rig_keyed;
             let sat_tx_up = sat
-                .filter(|_| on_air)
+                .filter(|_| on_air && audio_rig)
                 .and_then(|t| t.uplink_hz.map(|u| u + t.doppler_tx_hz));
             let sat_shift = match (sat, sat_tx_up) {
                 (_, Some(up)) => up - self.state.active_freq_hz(),

@@ -603,10 +603,15 @@ impl GalleryWorker {
         });
     }
 
-    pub fn list(&self, kind: ImageKind, offset: u32, count: u32) {
+    /// `radio`: the receiver asking — an SSTV listing shows its own pictures
+    /// and the untagged ones saved before pictures carried their receiver.
+    pub fn list(&self, kind: ImageKind, offset: u32, count: u32, radio: u32) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let (all, dir) = scan_all(kind);
+            let (mut all, dir) = scan_all(kind);
+            if kind == ImageKind::Sstv {
+                all.retain(|r| sdroxide_types::sstv_radio_of(&r.name).is_none_or(|id| id == radio));
+            }
             let (wanted, total) = page(all, offset, count);
             let entries = wanted.iter().filter_map(|r| entry_for(kind, r, None)).collect();
             let _ =

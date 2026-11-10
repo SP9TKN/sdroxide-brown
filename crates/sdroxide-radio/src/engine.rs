@@ -3981,6 +3981,9 @@ struct Engine {
     /// Last satellite CAT frequency sent to a CAT rig, for rate-limiting.
     /// Zero means "nothing sent yet".
     sat_cat_last_freq: f64,
+    /// When a dial move was last refused because a satellite lock holds the
+    /// frequency, so the notice is not repeated on every turn of the wheel.
+    sat_dial_refused_at: Option<Instant>,
     /// Last VFO B frequency sent (SAT uplink), for rate-limiting.
     sat_vfo_b_last_freq: f64,
     /// When that VFO B write went out, for `SAT_VFO_B_GAP`.
@@ -5494,6 +5497,7 @@ fn engine_thread(
         // recorded; see the note where that is worked out.
         good_vfo_hz: seeded_good_vfo_hz,
         sat_cat_last_freq: 0.0,
+        sat_dial_refused_at: None,
         sat_vfo_b_last_freq: 0.0,
         sat_vfo_b_last_at: None,
         sat_split_on: false,
@@ -7722,11 +7726,18 @@ impl Engine {
                 // that corrected frequency back, it is our own write's echo —
                 // not an operator dial move — so adopt nothing and keep the
                 // dial on its published frequency.
-                if self.sat_lock.as_ref().is_some_and(|l| l.track.corrections_active) {
-                    let good = self.good_vfo_hz;
-                    if (hz - good).abs() < 15.0 {
-                        return;
+                // A satellite lock holds the frequency for good: what the rig
+                // reports — its own knob, or a late echo of one of our writes
+                // during a fast pass — is never taken as a dial move (a stale
+                // echo taken so had the Doppler added a second time, and the
+                // dial walked). The rig is sent back where the lock wants it;
+                // not while transmitting, when it reports the uplink VFO.
+                if self.sat_lock.is_some() {
+                    if !self.tx_active && (hz - self.sat_cat_last_freq).abs() > 1.0 {
+                        self.sat_cat_last_freq = 0.0;
+                        self.update_tuning();
                     }
+                    return;
                 }
                 match self.state.active_vfo {
                     Vfo::A => self.state.vfo_a_hz = hz,
@@ -8853,7 +8864,7 @@ impl Engine {
                         // The picture goes out whole so the live pane resolves
                         // immediately; the gallery entry follows from the
                         // worker, carrying the name it was filed under.
-                        if let Some(name) = save_sstv_rx(&png) {
+                        if let Some(name) = save_sstv_rx(&png, self.store.radio_id()) {
                             self.gallery.entry(ImageKind::Sstv, name.clone(), None);
                             self.picup_hold(&png, name, mode.label(), dial);
                         }
@@ -8894,7 +8905,7 @@ impl Engine {
                         // PNG and there is nowhere on disk it survives, so this
                         // is the only chance the gallery has to record who sent
                         // the picture and how it was carried.
-                        if let Some(name) = save_sstv_rx(&png) {
+                        if let Some(name) = save_sstv_rx(&png, self.store.radio_id()) {
                             self.gallery.entry(ImageKind::Sstv, name.clone(), Some(meta.clone()));
                             let sender = meta.sender.clone();
                             self.picup_send(ImageKind::Sstv, &png, name, "RIFP", dial, sender);
@@ -10263,6 +10274,27 @@ impl Engine {
 
     fn apply(&mut self, cmd: Command) {
         use Command::*;
+        // A satellite lock holds the frequency for good: the operator switches
+        // the lock off to tune. The lock sets its own dial directly, never
+        // through these.
+        if self.sat_lock.is_some()
+            && matches!(
+                cmd,
+                SetVfo { .. }
+                    | TuneInSpan { .. }
+                    | TuneWidebandTo(_)
+                    | SetBand(_)
+                    | RecallMemory(_)
+                    | SelectVfo(_)
+                    | SwapVfos
+                    | CopyAtoB
+                    | SetScanning(true)
+                    | ScanNext
+            )
+        {
+            self.refuse_dial_under_sat_lock();
+            return;
+        }
         match cmd {
             // One arm for the dial and for the panadapter's gestures. They
             // used to part company on a rig that tunes with its dial — a click
@@ -11957,7 +11989,7 @@ impl Engine {
                 return;
             }
             ImageList { kind, offset, count } => {
-                self.gallery.list(kind, offset, count);
+                self.gallery.list(kind, offset, count, self.store.radio_id());
                 return;
             }
             ImageGet { kind, name } => {
@@ -15803,9 +15835,26 @@ impl Engine {
             self.rot_authority = sdroxide_types::RotatorAuthority::Auto;
             self.rot_manual = None;
         }
+        // The scanner would take the receiver off the bird.
+        self.stop_scan_for_operator();
         self.update_tuning();
         self.emit_state();
         self.poll_sat_track();
+    }
+
+    /// A dial move while a satellite lock holds the frequency: nothing moves,
+    /// the screen is told why (once in a while, not on every wheel step), and a
+    /// CAT rig is sent the lock's frequency again.
+    fn refuse_dial_under_sat_lock(&mut self) {
+        if self.sat_dial_refused_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+            self.sat_dial_refused_at = Some(Instant::now());
+            let _ = self.event_tx.send(RadioEvent::Notice(Some(
+                "SAT LOCK holds the frequency on the satellite — switch LOCK off to tune.".into(),
+            )));
+        }
+        self.sat_cat_last_freq = 0.0;
+        self.update_tuning();
+        self.emit_state();
     }
 
     /// Release the lock: take the corrections out of the signal path and say
@@ -22389,8 +22438,10 @@ fn decode_png_rgb(png: &[u8]) -> Option<(Vec<u8>, u16, u16)> {
 
 /// Persist a received SSTV image (PNG) under the config `sstv_rx` directory,
 /// returning the name it was filed under.
-fn save_sstv_rx(png: &[u8]) -> Option<String> {
-    save_image_rx("sstv", png)
+fn save_sstv_rx(png: &[u8], radio: u32) -> Option<String> {
+    // Tagged with the receiver, so each radio's gallery lists its own pictures
+    // (`sdroxide_types::sstv_radio_of`) although all of them share one folder.
+    save_image_rx_as("sstv", &format!("sstv-r{radio}"), png)
 }
 
 /// Persist a received picture under the store its mode keeps.
@@ -22447,6 +22498,12 @@ fn open_mailbox(cfg: &sdroxide_types::WinlinkConfig) -> Option<sdroxide_winlink:
 }
 
 fn save_image_rx(kind: &str, png: &[u8]) -> Option<String> {
+    save_image_rx_as(kind, kind, png)
+}
+
+/// [`save_image_rx`] with a file-name prefix of its own (`prefix-<ms>.png`) in
+/// `kind`'s store.
+fn save_image_rx_as(kind: &str, prefix: &str, png: &[u8]) -> Option<String> {
     let dir = match sdroxide_config::image_rx_dir(kind) {
         Ok(d) => d,
         Err(e) => {
@@ -22458,7 +22515,7 @@ fn save_image_rx(kind: &str, png: &[u8]) -> Option<String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let name = free_image_name(&dir, kind, ts);
+    let name = free_image_name(&dir, prefix, ts);
     let path = dir.join(&name);
     match std::fs::write(&path, png) {
         Ok(()) => Some(name),
