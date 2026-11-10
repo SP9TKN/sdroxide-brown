@@ -36,6 +36,9 @@ pub struct LocalController {
     /// broken. Only a stream that ran and then failed is retried; a device that
     /// never opened is the operator's to pick again.
     mic_retry_at: Option<Instant>,
+    /// When to try the speaker output again after its stream broke (an RDP
+    /// connection invalidates the sound devices), while it stays broken.
+    out_retry_at: Option<Instant>,
     /// Currently selected device names; `None` = system default.
     out_name: Option<String>,
     in_name: Option<String>,
@@ -66,6 +69,7 @@ impl LocalController {
             mic_in: None,
             pending_mic,
             mic_retry_at: None,
+            out_retry_at: None,
             out_name,
             in_name,
             routing,
@@ -77,6 +81,7 @@ impl LocalController {
     /// enough to call every frame: one non-blocking channel poll.
     fn poll_pending_mic(&mut self) {
         self.reopen_broken_mic();
+        self.reopen_broken_output();
         let Some(result) = self.pending_mic.as_mut().and_then(|p| p.take()) else { return };
         self.pending_mic = None;
         match result {
@@ -113,6 +118,37 @@ impl LocalController {
                 self.mic_retry_at = Some(now + MIC_RETRY);
                 self.pending_mic =
                     Some(sdroxide_audio::start_input_background(self.in_name.clone(), 48_000));
+            }
+        }
+    }
+
+    /// A speaker output whose stream the host broke plays nothing again — an
+    /// RDP connection invalidates every sound device, and the radio stayed
+    /// silent until Oxide was restarted (SP9TKN, 2026-11-10). Dropped and
+    /// reopened on the same device every couple of seconds until it takes.
+    fn reopen_broken_output(&mut self) {
+        let now = Instant::now();
+        if self.audio_out.as_ref().is_some_and(|o| o.has_failed()) {
+            warn!("audio output stream broke; reopening it");
+            self.audio_out = None;
+            let _ = self.swap_tx.send(EngineSwap::Output(None));
+            self.out_retry_at = Some(now);
+        }
+        let Some(at) = self.out_retry_at else { return };
+        if now < at {
+            return;
+        }
+        match sdroxide_audio::start_output(self.out_name.as_deref(), 48_000, self.routing) {
+            Ok((out, producer)) => {
+                let out_rate = out.sample_rate;
+                self.audio_out = Some(out);
+                self.out_retry_at = None;
+                let _ = self.swap_tx.send(EngineSwap::Output(Some(AudioParams { producer, out_rate })));
+                info!("audio output reopened");
+            }
+            Err(e) => {
+                debug!("audio output still unavailable ({e}); trying again shortly");
+                self.out_retry_at = Some(now + MIC_RETRY);
             }
         }
     }
@@ -184,6 +220,7 @@ impl RadioController for LocalController {
         if output {
             // Drop the old stream first so an exclusive device is released.
             self.audio_out = None;
+            self.out_retry_at = None;
             match sdroxide_audio::start_output(name.as_deref(), 48_000, self.routing) {
                 Ok((out, producer)) => {
                     let out_rate = out.sample_rate;
@@ -272,6 +309,7 @@ impl RadioController for LocalController {
         self.swap_tx = dead_swap;
         info!("shutdown: closing the audio output");
         self.audio_out = None;
+        self.out_retry_at = None;
         info!("shutdown: closing the microphone");
         self.mic_in = None;
         self.mic_retry_at = None;

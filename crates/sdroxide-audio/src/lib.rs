@@ -432,6 +432,7 @@ fn spawn_output(
     mut consumer: rtrb::Consumer<f32>,
     routing: AudioRouting,
     underruns: Arc<AtomicU64>,
+    failed: Arc<AtomicBool>,
     what: &'static str,
     label: String,
 ) -> Result<cpal::Stream, AudioError> {
@@ -474,6 +475,10 @@ fn spawn_output(
                     if e.kind() == cpal::ErrorKind::Xrun {
                         log.on_glitch(what, &label);
                     } else {
+                        // Broken, not glitched: the device went away or was
+                        // invalidated (an RDP connection does that), and the
+                        // stream plays nothing again. Its owner reopens it.
+                        failed.store(true, Ordering::Relaxed);
                         warn!("{what}: audio output to \"{label}\" failed: {e}");
                     }
                 },
@@ -505,9 +510,18 @@ pub struct AudioOutput {
     /// [`DeviceSwap`]. `None` on the ordinary path.
     pub swap: Option<DeviceSwap>,
     underruns: Arc<AtomicU64>,
+    failed: Arc<AtomicBool>,
 }
 
 impl AudioOutput {
+    /// Whether the host reported the stream broken rather than merely glitched
+    /// — the device went away, or was invalidated under it (an RDP connection
+    /// swaps the sound devices). Such a stream plays nothing again, so its
+    /// owner reopens it, as with [`AudioInput::has_failed`].
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
     /// Total output callbacks that ran short of samples.
     pub fn underruns(&self) -> u64 {
         self.underruns.load(Ordering::Relaxed)
@@ -1422,6 +1436,7 @@ pub fn start_output(
         let channels = config.channels;
         let (producer, consumer) = rtrb::RingBuffer::<f32>::new(rate as usize * 2);
         let underruns = Arc::new(AtomicU64::new(0));
+        let failed = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
         match spawn_output(
             &device,
@@ -1430,13 +1445,14 @@ pub fn start_output(
             consumer,
             routing,
             underruns.clone(),
+            failed.clone(),
             "audio output",
             label.clone(),
         ) {
             Ok(stream) => {
                 info!(rate, channels, format = ?fmt, device = %label, "audio output running");
                 return Ok((
-                    AudioOutput { stream, sample_rate: rate as f64, channels, swap, underruns },
+                    AudioOutput { stream, sample_rate: rate as f64, channels, swap, underruns, failed },
                     producer,
                 ));
             }

@@ -125,6 +125,16 @@ pub struct AudioCatSource {
     /// Set by [`IqSource::release`]: the serial port and both sound devices
     /// have been given back, and the engine is to build a replacement.
     released: bool,
+    /// The rig's sound card names and the I/Q rate, kept to reopen a stream
+    /// the host broke (an RDP connection invalidates the devices).
+    audio_in_name: Option<String>,
+    audio_out_name: Option<String>,
+    iq_rate_hz: u32,
+    /// A receive or transmit stream that broke and is being reopened, and when
+    /// to try next.
+    in_lost: bool,
+    out_lost: bool,
+    audio_retry_at: Option<std::time::Instant>,
 }
 
 impl AudioCatSource {
@@ -178,6 +188,7 @@ impl AudioCatSource {
         // spans all of it. Demod audio is fixed at 48 kHz: it arrives already
         // inside the radio's own filter, so a faster card would only digitise
         // more silence either side of it.
+        let iq_rate_hz = cfg.iq_rate_hz;
         let opened = match cfg.format {
             SoundFormat::Iq => sdroxide_audio::start_input_stereo(audio_in, cfg.iq_rate_hz),
             SoundFormat::DemodAudio => sdroxide_audio::start_input_buffered(audio_in, 48_000),
@@ -414,6 +425,12 @@ impl AudioCatSource {
             signal_max_age,
             antenna: String::new(),
             released: false,
+            audio_in_name: audio_in.map(str::to_string),
+            audio_out_name: audio_out.map(str::to_string),
+            iq_rate_hz,
+            in_lost: false,
+            out_lost: false,
+            audio_retry_at: None,
         })
     }
 
@@ -490,6 +507,12 @@ impl AudioCatSource {
             signal_max_age,
             antenna: String::new(),
             released: false,
+            audio_in_name: None,
+            audio_out_name: None,
+            iq_rate_hz: 0,
+            in_lost: false,
+            out_lost: false,
+            audio_retry_at: None,
         })
     }
 
@@ -1007,6 +1030,76 @@ impl AudioCatSource {
     }
 }
 
+impl AudioCatSource {
+    /// A rig sound-card stream the host broke delivers or plays nothing again —
+    /// an RDP connection invalidates every sound device, and the IC-7100's
+    /// receive audio (the SSTV decoder's input) stayed silent until Oxide was
+    /// restarted (SP9TKN, 2026-11-10). Dropped and reopened on the same card
+    /// every couple of seconds until it takes; the CAT link is not touched.
+    fn reopen_broken_audio(&mut self) {
+        use std::time::{Duration, Instant};
+        if self.released {
+            return;
+        }
+        if self.in_stream.as_ref().is_some_and(|s| s.has_failed()) {
+            tracing::warn!("radio receive audio stream broke; reopening it");
+            self.in_stream = None;
+            self.in_lost = true;
+            self.audio_retry_at.get_or_insert_with(Instant::now);
+        }
+        if self.out.as_ref().is_some_and(|(o, _)| o.has_failed()) {
+            tracing::warn!("radio transmit audio stream broke; reopening it");
+            self.out = None;
+            self.out_lost = true;
+            self.audio_retry_at.get_or_insert_with(Instant::now);
+        }
+        let Some(at) = self.audio_retry_at else { return };
+        let now = Instant::now();
+        if now < at {
+            return;
+        }
+        if self.in_lost {
+            let name = self.audio_in_name.as_deref();
+            let opened = match self.format {
+                SoundFormat::Iq => sdroxide_audio::start_input_stereo(name, self.iq_rate_hz),
+                SoundFormat::DemodAudio => sdroxide_audio::start_input_buffered(name, 48_000),
+            };
+            match opened {
+                Ok((s, c)) => {
+                    if (s.sample_rate - self.in_rate).abs() > 0.5 {
+                        tracing::warn!(
+                            was = self.in_rate,
+                            now = s.sample_rate,
+                            "radio receive audio reopened at another rate"
+                        );
+                    }
+                    self.in_stream = Some(s);
+                    self.in_consumer = c;
+                    self.in_lost = false;
+                    tracing::info!("radio receive audio reopened");
+                }
+                Err(e) => tracing::debug!("radio receive audio still unavailable ({e})"),
+            }
+        }
+        if self.out_lost {
+            match sdroxide_audio::start_output(
+                self.audio_out_name.as_deref(),
+                48_000,
+                sdroxide_types::AudioRouting::Both,
+            ) {
+                Ok((o, p)) => {
+                    self.tx_resampler = MonoResampler::new(48_000.0, o.sample_rate);
+                    self.out = Some((o, p));
+                    self.out_lost = false;
+                    tracing::info!("radio transmit audio reopened");
+                }
+                Err(e) => tracing::debug!("radio transmit audio still unavailable ({e})"),
+            }
+        }
+        self.audio_retry_at = (self.in_lost || self.out_lost).then(|| now + Duration::from_secs(2));
+    }
+}
+
 impl IqSource for AudioCatSource {
     fn sample_rate(&self) -> f64 {
         // Always the nominal rate: a rig whose audio rides the CAT link can
@@ -1136,6 +1229,7 @@ impl IqSource for AudioCatSource {
         if self.cat.streams_audio() {
             return Ok(self.read_stream(buf));
         }
+        self.reopen_broken_audio();
         self.check_dropped();
         match self.format {
             SoundFormat::DemodAudio => {

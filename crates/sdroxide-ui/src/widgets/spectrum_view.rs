@@ -464,20 +464,22 @@ fn ctr_settle(
     if (dev_center - ask.center).abs() < 0.5 {
         return CtrSettle::Waiting;
     }
-    CtrSettle::Done { refitted: narrow_about_dial(view, vfo, win_center, win_span) }
+    // The operator's span stands (SP9TKN, 2026-11-10): where the window cannot
+    // hold it centred on the dial, the dial is drawn off centre rather than the
+    // view narrowed to fit — narrowing cut a 250 kHz view to 25 kHz on every
+    // scanner hop that left the dial near the window's edge.
+    let _ = (vfo, win_center, win_span);
+    CtrSettle::Done { refitted: false }
 }
 
-/// Narrow `view`, symmetrically about `vfo`, to the widest one the window can
-/// hold centred there. `true` when it had to be narrowed.
-fn narrow_about_dial(view: &mut ViewState, vfo: f64, win_center: f64, win_span: f64) -> bool {
+/// Whether the window cannot hold `view` centred on `vfo` at its present span —
+/// the dial too near one of its edges. CTR then leaves the dial off centre
+/// instead of narrowing the view or asking the front end again on every frame.
+fn cannot_centre(view: &ViewState, vfo: f64, win_center: f64, win_span: f64, width_px: f32) -> bool {
     let (lo, hi) = (win_center - win_span / 2.0, win_center + win_span / 2.0);
     let half = (vfo - lo).min(hi - vfo);
-    if half > 0.0 && 2.0 * half < view.span() {
-        view.view_lo_hz = vfo - half;
-        view.view_hi_hz = vfo + half;
-        return true;
-    }
-    false
+    let column = if width_px > 1.0 { view.span() / width_px as f64 } else { 0.0 };
+    2.0 * half + column < view.span()
 }
 
 /// How much the span has to change before a zoom counts as one, as a fraction
@@ -2319,7 +2321,6 @@ pub fn show_ext(
             && off_centre(view, vfo, rect.width())
         {
             center_on_dial(view, vfo, zoom_center, zoom_span, rect.width());
-            narrow_about_dial(view, vfo, zoom_center, zoom_span);
             ask.view_lo = view.view_lo_hz;
             ask.view_hi = view.view_hi_hz;
         }
@@ -2328,8 +2329,13 @@ pub fn show_ext(
         // zoom used to re-arm `asked` every frame, which made CTR chase left
         // and right. With a request pending we let the view zoom locally and
         // wait for it to settle.
+        // Off centre only re-centres where the window can hold the dial in the
+        // middle at this span; otherwise the dial stays off centre (see
+        // [`cannot_centre`]) and a dial move or a zoom still asks once.
         if asked.is_none()
-            && (centring_due(centred_at, vfo, view.span()) || off_centre(view, vfo, rect.width()))
+            && (centring_due(centred_at, vfo, view.span())
+                || (off_centre(view, vfo, rect.width())
+                    && !cannot_centre(view, vfo, zoom_center, zoom_span, rect.width())))
         {
             let over = center_on_dial(view, vfo, zoom_center, zoom_span, rect.width());
             let before = dev_center;
@@ -2340,13 +2346,10 @@ pub fn show_ext(
                     view_lo: view.view_lo_hz,
                     view_hi: view.view_hi_hz,
                 });
-            } else if over != 0.0 {
-                // Nothing left to ask: the front end has the dial as near the
-                // middle as it will put it (a zero-IF LO a guard away). The
-                // widest view that holds the dial centred is the one the
-                // window allows, at any sample rate — see [`ctr_settle`].
-                narrow_about_dial(view, vfo, zoom_center, zoom_span);
             }
+            // Nothing left to ask when the front end has the dial as near the
+            // middle as it will put it (a zero-IF LO a guard away): the dial
+            // then stays off centre at the operator's span — see [`ctr_settle`].
             // Recorded only when it actually centred, so a gesture that moves
             // the span in steps below `ZOOM_EPS` accumulates towards one rather
             // than resetting the comparison every frame and never arriving.
@@ -4439,14 +4442,17 @@ mod tests {
             CtrSettle::Waiting
         );
 
-        // The engine's centre lands a guard above the dial.
+        // The engine's centre lands a guard above the dial. The operator's span
+        // stands (SP9TKN, 2026-11-10): the dial is off centre by the guard, and
+        // CTR does not ask again for a centre the window cannot give.
         let dev_center = dial + guard;
         let settled = ctr_settle(&mut view, dial, ask, dev_center, dev_center, span);
         view.clamp_to(dev_center, span);
         let mid = (view.view_lo_hz + view.view_hi_hz) / 2.0;
-        assert!((mid - dial).abs() < 1.0, "the dial drifted {} Hz off centre", mid - dial);
-        assert_eq!(settled, CtrSettle::Done { refitted: true });
-        assert!((view.span() - (span - 2.0 * guard)).abs() < 1.0, "span {}", view.span());
+        assert!((mid - (dial + guard)).abs() < 1.0, "the view moved: centre {} Hz from the dial", mid - dial);
+        assert_eq!(settled, CtrSettle::Done { refitted: false });
+        assert!((view.span() - span).abs() < 1.0, "span {}", view.span());
+        assert!(cannot_centre(&view, dial, dev_center, span, 1000.0));
     }
 
     /// The narrowing is CTR's own: a view the operator has moved since is theirs.
@@ -4891,13 +4897,13 @@ mod ctr_zoom_sim {
                 && off_centre(view, vfo, rect.width())
             {
                 center_on_dial(view, vfo, zoom_center, zoom_span, rect.width());
-                narrow_about_dial(view, vfo, zoom_center, zoom_span);
                 ask.view_lo = view.view_lo_hz;
                 ask.view_hi = view.view_hi_hz;
             }
             if asked.is_none()
                 && (centring_due(self.centred_at, vfo, view.span())
-                    || off_centre(view, vfo, rect.width()))
+                    || (off_centre(view, vfo, rect.width())
+                        && !cannot_centre(view, vfo, zoom_center, zoom_span, rect.width())))
             {
                 let over = center_on_dial(view, vfo, zoom_center, zoom_span, rect.width());
                 let before = dev_center;
@@ -4916,8 +4922,6 @@ mod ctr_zoom_sim {
                         view_lo: view.view_lo_hz,
                         view_hi: view.view_hi_hz,
                     });
-                } else if over != 0.0 {
-                    narrow_about_dial(view, vfo, zoom_center, zoom_span);
                 }
                 self.centred_at = Some((vfo, view.span()));
             }
