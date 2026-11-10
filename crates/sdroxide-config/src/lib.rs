@@ -861,6 +861,16 @@ pub struct Store {
     scope: Option<u32>,
 }
 
+/// What a radio was doing when it last ran, for its next start to carry on
+/// with: a scan, or a satellite lock (the lock wins when both were on). Written
+/// whenever either changes, so a crash does not lose it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResumeState {
+    pub scanning: bool,
+    pub sat_lock: Option<sdroxide_types::SatLockConfig>,
+}
+
 impl Store {
     /// The station scope: the legacy root directory.
     pub fn station() -> Store {
@@ -1115,6 +1125,16 @@ impl Store {
 
     pub fn load_scanner_config(&self) -> sdroxide_types::ScannerConfig {
         self.load("scanner.json")
+    }
+
+    /// What this radio was doing when it last ran (`resume.json`); the default
+    /// — nothing to carry on — when the file is not there.
+    pub fn load_resume(&self) -> ResumeState {
+        self.load("resume.json")
+    }
+
+    pub fn save_resume(&self, state: &ResumeState) -> Result<(), ConfigError> {
+        self.save("resume.json", state)
     }
 
     pub fn save_scanner_config(

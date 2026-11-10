@@ -3984,6 +3984,9 @@ struct Engine {
     /// When a dial move was last refused because a satellite lock holds the
     /// frequency, so the notice is not repeated on every turn of the wheel.
     sat_dial_refused_at: Option<Instant>,
+    /// What `resume.json` last recorded — scanning, satellite lock — so it is
+    /// written only when one of them changes.
+    resume_saved: sdroxide_config::ResumeState,
     /// Last VFO B frequency sent (SAT uplink), for rate-limiting.
     sat_vfo_b_last_freq: f64,
     /// When that VFO B write went out, for `SAT_VFO_B_GAP`.
@@ -5498,6 +5501,7 @@ fn engine_thread(
         good_vfo_hz: seeded_good_vfo_hz,
         sat_cat_last_freq: 0.0,
         sat_dial_refused_at: None,
+        resume_saved: sdroxide_config::ResumeState::default(),
         sat_vfo_b_last_freq: 0.0,
         sat_vfo_b_last_at: None,
         sat_split_on: false,
@@ -5725,6 +5729,10 @@ fn engine_thread(
     // more than the fork saves. `None` on a small machine — see [`lane_pool`].
     let pool = lane_pool();
 
+    // Carry on with what this radio was doing when it last ran: its satellite
+    // lock, or its scan.
+    engine.resume_last_state();
+
     // A start that carries on scanning, for a restart nobody is there to press START after.
     if std::env::var_os("SDROXIDE_AUTOSCAN").is_some() {
         engine.set_scanning(true);
@@ -5884,6 +5892,7 @@ fn engine_thread(
         engine.poll_images();
         engine.poll_picup();
         engine.poll_tle_refresh();
+        engine.save_resume_if_changed();
         engine.poll_sat_track();
         engine.poll_rotator_status();
         engine.poll_tr_switch();
@@ -15840,6 +15849,49 @@ impl Engine {
         self.update_tuning();
         self.emit_state();
         self.poll_sat_track();
+    }
+
+    /// Start as the radio was when it last ran: the satellite lock it held (which
+    /// stops a scan, so it wins when both were on), else the scan. A buffer
+    /// playback carries on from its own state and takes no part.
+    fn resume_last_state(&mut self) {
+        if self.caps.driver == "timeshift" {
+            return;
+        }
+        let last = self.store.load_resume();
+        self.resume_saved = last.clone();
+        if let Some(cfg) = last.sat_lock {
+            info!(name = %cfg.name, "carrying on the satellite lock of the last run");
+            self.start_sat_lock(cfg);
+        } else if last.scanning {
+            info!("carrying on the scan of the last run");
+            self.set_scanning(true);
+        }
+    }
+
+    /// Record in `resume.json` whether this radio scans and the satellite lock
+    /// it holds, when either has changed. Compared in place, so the per-tick
+    /// cost is two comparisons.
+    fn save_resume_if_changed(&mut self) {
+        if self.caps.driver == "timeshift" {
+            return;
+        }
+        let lock = self.sat_lock.as_ref().map(|l| &l.cfg);
+        if self.resume_saved.scanning == self.state.scan.running
+            && self.resume_saved.sat_lock.as_ref() == lock
+        {
+            return;
+        }
+        let now = sdroxide_config::ResumeState {
+            scanning: self.state.scan.running,
+            sat_lock: lock.cloned(),
+        };
+        if let Err(e) = self.store.save_resume(&now) {
+            warn!("resume.json: {e}");
+        }
+        // Taken as recorded either way, so a disk that refuses is not retried
+        // every tick.
+        self.resume_saved = now;
     }
 
     /// A dial move while a satellite lock holds the frequency: nothing moves,
