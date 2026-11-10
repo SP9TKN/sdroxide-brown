@@ -241,6 +241,33 @@ fn windows_menu_body(
     }
 }
 
+/// The panes a start opens with: the ones recorded at the last close
+/// ([`sdroxide_config::RadiosFile::panes`]) that are still radios of this
+/// window, in their order. With none of them left, one pane per side the radios
+/// are offered on — the first radio offered on the left (or anywhere), then the
+/// first offered on the right — and a single pane when they are all on one side.
+fn initial_panes(roster: &sdroxide_config::RadiosFile, tabs: &[u32]) -> Vec<u32> {
+    let mut panes: Vec<u32> = Vec::new();
+    for id in &roster.panes {
+        if tabs.contains(id) && !panes.contains(id) {
+            panes.push(*id);
+        }
+    }
+    if !panes.is_empty() {
+        return panes;
+    }
+    use sdroxide_config::PaneSide;
+    let side = |id: u32| roster.radios.iter().find(|r| r.id == id).map(|r| r.pane).unwrap_or_default();
+    let enabled = |id: u32| roster.is_enabled(id);
+    let left = tabs.iter().copied().find(|&id| enabled(id) && side(id) != PaneSide::Right);
+    let right = tabs.iter().copied().find(|&id| enabled(id) && side(id) == PaneSide::Right);
+    match (left, right) {
+        (Some(l), Some(r)) => vec![l, r],
+        (Some(one), None) | (None, Some(one)) => vec![one],
+        (None, None) => vec![tabs[0]],
+    }
+}
+
 pub struct MultiApp {
     tabs: Vec<Tab>,
     focused: usize,
@@ -250,6 +277,9 @@ pub struct MultiApp {
     /// would be two views fighting over one engine's spectrum stream — never
     /// empty, and always holding the focused tab ([`Self::sanitize_panes`]).
     panes: Vec<u32>,
+    /// The panes as `radios.json` last recorded them, so they are written only
+    /// when they change.
+    panes_saved: Vec<u32>,
     /// Which side of a split each radio's tab is offered on, by tab id, as the
     /// roster records it (see [`sdroxide_config::PaneSide`]).
     pane_side: std::collections::HashMap<u32, sdroxide_config::PaneSide>,
@@ -360,7 +390,10 @@ impl MultiApp {
         for (i, t) in tabs.iter_mut().enumerate() {
             t.app.set_focused_flag(i == 0);
         }
-        let panes = vec![tabs[0].id];
+        // The panes as they were at the last close; else one pane per side the
+        // radios are offered on (see `initial_panes`).
+        let roster = sdroxide_config::load_radios();
+        let panes = initial_panes(&roster, &tabs.iter().map(|t| t.id).collect::<Vec<_>>());
         // A radio this shell started with has been here before, so it goes into
         // the same record as one dialled at runtime.
         //
@@ -378,10 +411,16 @@ impl MultiApp {
         // adds later still arrives, because its address has never been in here.
         let peers_opened: std::collections::HashSet<String> =
             tabs.iter().filter_map(|t| t.app.peer_url()).collect();
-        let pane_side = sdroxide_config::load_radios().radios.iter().map(|r| (r.id, r.pane)).collect();
+        let pane_side = roster.radios.iter().map(|r| (r.id, r.pane)).collect();
+        // The keyboard starts on the leftmost pane's radio.
+        let focused = tabs.iter().position(|t| t.id == panes[0]).unwrap_or(0);
+        for (i, t) in tabs.iter_mut().enumerate() {
+            t.app.set_focused_flag(i == focused);
+        }
         MultiApp {
             tabs,
-            focused: 0,
+            focused,
+            panes_saved: panes.clone(),
             panes,
             pane_side,
             factory,
@@ -693,6 +732,19 @@ impl MultiApp {
             if let Some(i) = self.tabs.iter().position(|t| t.id == first) {
                 self.focus_tab(i, ctx);
             }
+        }
+    }
+
+    /// Record the radios on screen in `radios.json` when they change, so the
+    /// next start lays the window out the same (see [`initial_panes`]).
+    fn remember_panes(&mut self) {
+        if self.panes == self.panes_saved {
+            return;
+        }
+        self.panes_saved = self.panes.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(e) = sdroxide_config::save_panes(&self.panes) {
+            tracing::warn!("radios.json: the panes could not be recorded: {e}");
         }
     }
 
@@ -1691,6 +1743,7 @@ impl eframe::App for MultiApp {
         self.fit_window(&ctx);
         let now = ctx.input(|i| i.time);
         self.sanitize_panes(&ctx);
+        self.remember_panes();
         // Pane order → tab index; `sanitize_panes` guaranteed each exists.
         let pane_tabs: Vec<usize> =
             self.panes.iter().filter_map(|id| self.tabs.iter().position(|t| t.id == *id)).collect();

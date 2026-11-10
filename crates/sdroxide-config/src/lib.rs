@@ -1273,6 +1273,12 @@ pub struct RadiosFile {
     /// has been added.
     #[serde(default)]
     pub order: Vec<u32>,
+    /// The radios on screen at the last close, pane by pane from the left, by
+    /// radio id, so the next start lays the window out the same. Empty — the
+    /// default — lets the radios' pane sides decide. Read through the screen's
+    /// own checks: a radio named here may have been closed since.
+    #[serde(default)]
+    pub panes: Vec<u32>,
 }
 
 impl Default for RadiosFile {
@@ -1281,8 +1287,20 @@ impl Default for RadiosFile {
             radios: vec![RadioSlot { id: 0, name: String::new(), enabled: true, pane: PaneSide::Any }],
             next_id: 1,
             order: Vec::new(),
+            panes: Vec::new(),
         }
     }
+}
+
+/// Record the radios on screen, pane by pane from the left (see
+/// [`RadiosFile::panes`]), preserving everything else in the roster.
+pub fn save_panes(panes: &[u32]) -> Result<(), ConfigError> {
+    let mut roster = load_radios();
+    if roster.panes == panes {
+        return Ok(());
+    }
+    roster.panes = panes.to_vec();
+    save_radios(&roster)
 }
 
 pub fn load_radios() -> RadiosFile {
