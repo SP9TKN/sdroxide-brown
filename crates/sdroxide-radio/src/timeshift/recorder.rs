@@ -381,7 +381,7 @@ impl Worker {
                     let (dial, name) = self
                         .tune
                         .as_ref()
-                        .map(|t| (t.dial_hz, t.name.clone()))
+                        .map(|t| (t.list_hz.unwrap_or(t.dial_hz), t.name.clone()))
                         .unwrap_or((0.0, String::new()));
                     self.mark_open = Some((t, dial, name));
                     self.mark_kind = "";
@@ -707,3 +707,75 @@ fn free_space_hook(dir: &Path) -> Option<(u64, u64)> {
 }
 
 pub(crate) static FREE_SPACE: Mutex<Option<fn(&Path) -> Option<(u64, u64)>>> = Mutex::new(None);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeshift::format::{ChunkReader, Record, list_chunks, read_marks};
+
+    fn tune(dial_hz: f64, list_hz: Option<f64>) -> Tune {
+        Tune {
+            t_us: 0,
+            center_hz: 437_550_000.0,
+            dial_hz,
+            list_hz,
+            mode: "SSTV-FM".into(),
+            name: String::new(),
+            gain_db: None,
+        }
+    }
+
+    /// A satellite pass: the chunk follows the Doppler-corrected dial, so the
+    /// playback stays on the signal, while the list names the transmission by
+    /// the published downlink (SP9TKN, 2026-11-10).
+    #[test]
+    fn a_satellite_pass_records_where_it_listened_and_lists_the_downlink() {
+        let dir = std::env::temp_dir().join(format!("sdroxide-ts-sat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = RecConfig {
+            dir: dir.clone(),
+            keep_us: 3_600_000_000,
+            squelch_mode: false,
+            rate_hz: 250_000,
+            radio: 1,
+        };
+        let mut rec = Recorder::start(cfg, None).unwrap();
+        // 0.1 s blocks of an empty band, stamped with the wall clock at their end.
+        let block = vec![128u8; 2 * 25_000];
+        let t0 = 1_794_334_920_000_000i64;
+        let mut at = t0;
+        let mut feed = |rec: &mut Recorder, blocks: usize| {
+            for _ in 0..blocks {
+                at += 100_000;
+                rec.send_wait(Msg::U8 { wall_us: at, data: block.clone() });
+            }
+        };
+        rec.send_wait(Msg::Tune(tune(437_558_300.0, Some(437_550_000.0))));
+        feed(&mut rec, 5);
+        rec.send_wait(Msg::Gate(true));
+        feed(&mut rec, 10);
+        rec.send_wait(Msg::Tune(tune(437_558_250.0, Some(437_550_000.0))));
+        feed(&mut rec, 10);
+        rec.send_wait(Msg::Gate(false));
+        feed(&mut rec, 5);
+        rec.finish();
+
+        let marks = read_marks(&dir);
+        assert_eq!(marks.len(), 1, "one transmission listed");
+        assert_eq!(marks[0].dial_hz, 437_550_000.0, "the list keeps the downlink");
+
+        let mut dials = Vec::new();
+        for c in list_chunks(&dir) {
+            let mut r = ChunkReader::open(&c.path).unwrap();
+            while let Some(record) = r.next().unwrap() {
+                if let Record::Tune(t) = record {
+                    assert_eq!(t.list_hz, None, "the list frequency is not stored");
+                    dials.push(t.dial_hz);
+                }
+            }
+        }
+        assert!(dials.contains(&437_558_300.0), "{dials:?}");
+        assert!(dials.contains(&437_558_250.0), "{dials:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

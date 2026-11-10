@@ -3085,6 +3085,12 @@ fn chosen(name: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
+/// How far a satellite lock's Doppler correction moves before the I/Q buffer
+/// is told where the receiver now listens: far finer than any passband, so a
+/// pass played back stays on the signal in every mode, and coarse enough that a
+/// fast pass writes a few records a second rather than one per block.
+const TS_DOPPLER_STEP_HZ: f64 = 20.0;
+
 /// What the I/Q buffer's recorder was last told, so a retune or a squelch
 /// change is sent once, when it happens.
 #[derive(Default)]
@@ -3092,6 +3098,8 @@ struct TsSent {
     told: bool,
     center: f64,
     dial: f64,
+    /// The satellite lock's receive correction last recorded with the dial.
+    doppler: f64,
     mode: Option<Mode>,
     mem: Option<u32>,
     gain: Option<f32>,
@@ -13067,6 +13075,20 @@ impl Engine {
         }
         let center = self.state.center_hz;
         let dial = self.state.rx_freq_hz();
+        // A satellite lock rides its Doppler correction on the DDC, not on the
+        // dial: the dial stays on the published downlink while the receiver
+        // listens on the moving signal. The buffer records where it listened,
+        // so a pass played back follows the satellite as it did on the air —
+        // with the dial alone the line and the demodulator stood still while
+        // the signal walked ±8 kHz across the picture (SP9TKN, 2026-11-10).
+        // Clamped as `update_tuning` clamps the DDC; the list keeps the dial.
+        let doppler = self.sat_rx_doppler_hz();
+        let listen = if doppler != 0.0 {
+            let lim = 0.48 * self.state.sample_rate;
+            center + (dial - center + doppler).clamp(-lim, lim)
+        } else {
+            dial
+        };
         let mode = self.state.rx[0].mode;
         let mem = self.state.active_memory;
         let gain = self.source.rx_gain_db();
@@ -13074,6 +13096,8 @@ impl Engine {
         let retuned = !self.ts_sent.told
             || (center - self.ts_sent.center).abs() >= 0.5
             || (dial - self.ts_sent.dial).abs() >= 0.5
+            || (doppler - self.ts_sent.doppler).abs() >= TS_DOPPLER_STEP_HZ
+            || (doppler == 0.0) != (self.ts_sent.doppler == 0.0)
             || Some(mode) != self.ts_sent.mode
             || mem != self.ts_sent.mem
             || gain.map(|g| (g * 10.0).round()) != self.ts_sent.gain.map(|g| (g * 10.0).round());
@@ -13110,7 +13134,8 @@ impl Engine {
             let tune = crate::timeshift::format::Tune {
                 t_us: 0,
                 center_hz: center,
-                dial_hz: dial,
+                dial_hz: listen,
+                list_hz: (doppler != 0.0).then_some(dial),
                 mode: mode.label().to_string(),
                 name,
                 gain_db: gain,
@@ -13121,6 +13146,7 @@ impl Engine {
                         told: true,
                         center,
                         dial,
+                        doppler,
                         mode: Some(mode),
                         mem,
                         gain,

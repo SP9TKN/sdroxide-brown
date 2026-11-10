@@ -84,7 +84,14 @@ pub struct Header {
 pub struct Tune {
     pub t_us: i64,
     pub center_hz: f64,
+    /// Where the receiver listened. Under a satellite lock that is the dial
+    /// plus the Doppler correction the DDC rides, so a pass plays back on the
+    /// signal rather than on the published downlink it walks across.
     pub dial_hz: f64,
+    /// The frequency the buffer's list names a transmission by, when it is not
+    /// [`Tune::dial_hz`] — a satellite lock's published downlink. Not stored in
+    /// the chunk: the reader leaves it `None`.
+    pub list_hz: Option<f64>,
     /// The mode's label (`Mode::label`), empty when unknown.
     pub mode: String,
     /// The memory channel the radio was on, empty when none.
@@ -493,6 +500,7 @@ impl ChunkReader {
                         t_us: le_i64(&b),
                         center_hz: le_f64(&b[8..]),
                         dial_hz: le_f64(&b[16..]),
+                        list_hz: None,
                         mode,
                         name,
                         gain_db,
