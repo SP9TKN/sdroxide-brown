@@ -198,7 +198,11 @@ pub fn padlock(ui: &mut Ui, size: egui::Vec2) -> Response {
     s.rects.push(resp.rect);
 
     let down = resp.is_pointer_button_down_on();
-    if !down {
+    // Every pane draws a padlock of its own and they share one state, so "not
+    // pressed on this padlock" is not a lift: the other padlock may be the one
+    // held. Only a button really released ends a hold.
+    let released = !ctx.input(|i| i.pointer.any_down());
+    if !down && released {
         s.spent = false;
     }
     if s.locked {
@@ -212,7 +216,7 @@ pub fn padlock(ui: &mut Ui, size: egui::Vec2) -> Response {
                 s.hint_at = None;
             }
             ctx.request_repaint();
-        } else if s.hold_since.take().is_some() {
+        } else if released && s.hold_since.take().is_some() {
             // Lifted early: stay locked, and say how to get out.
             s.hint_at = Some(now);
         }
