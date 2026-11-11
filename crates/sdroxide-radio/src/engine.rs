@@ -4025,6 +4025,11 @@ struct Engine {
     /// When a dial move was last refused because a satellite lock holds the
     /// frequency, so the notice is not repeated on every turn of the wheel.
     sat_dial_refused_at: Option<Instant>,
+    /// When to publish the state once more after a refused dial move: a screen
+    /// holds the dial it sent against the snapshot that refused it for half a
+    /// second, and takes the engine's dial only from the next one — which, on a
+    /// CAT rig under a lock, may not come for a long while.
+    sat_refusal_restate_at: Option<Instant>,
     /// What `resume.json` last recorded — scanning, satellite lock — so it is
     /// written only when one of them changes.
     resume_saved: sdroxide_config::ResumeState,
@@ -5542,6 +5547,7 @@ fn engine_thread(
         good_vfo_hz: seeded_good_vfo_hz,
         sat_cat_last_freq: 0.0,
         sat_dial_refused_at: None,
+        sat_refusal_restate_at: None,
         resume_saved: sdroxide_config::ResumeState::default(),
         sat_vfo_b_last_freq: 0.0,
         sat_vfo_b_last_at: None,
@@ -5934,6 +5940,7 @@ fn engine_thread(
         engine.poll_picup();
         engine.poll_tle_refresh();
         engine.save_resume_if_changed();
+        engine.poll_refusal_restate();
         engine.poll_sat_track();
         engine.poll_rotator_status();
         engine.poll_tr_switch();
@@ -15999,6 +16006,21 @@ impl Engine {
         self.sat_cat_last_freq = 0.0;
         self.update_tuning();
         self.emit_state();
+        // And once more when the screen's hold on the dial it sent has run out
+        // (`DIAL_HOLD_S`, half a second): the snapshot above lands inside it and
+        // is overruled, and with nothing else changing no other snapshot came —
+        // the IC-7100's readout and spectrum stayed on the dragged frequency
+        // until the wheel was turned (SP9TKN, 2026-11-11).
+        self.sat_refusal_restate_at = Some(Instant::now() + Duration::from_millis(800));
+    }
+
+    /// The second answer to a refused dial move — see
+    /// [`Self::refuse_dial_under_sat_lock`].
+    fn poll_refusal_restate(&mut self) {
+        if self.sat_refusal_restate_at.is_some_and(|at| Instant::now() >= at) {
+            self.sat_refusal_restate_at = None;
+            self.emit_state();
+        }
     }
 
     /// Release the lock: take the corrections out of the signal path and say
