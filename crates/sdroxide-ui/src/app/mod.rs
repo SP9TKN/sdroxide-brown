@@ -633,6 +633,10 @@ pub struct SdroxideApp {
     tool_place: Option<ToolPlace>,
     /// Where the docked tool window drawn this frame ended up.
     tool_rect: Option<egui::Rect>,
+    /// The area this radio's card has on screen this frame — the window below
+    /// the tab strip, or its column in split view. Its tool windows live inside
+    /// it and remember where they sit relative to it (see `tool_window_egui`).
+    pane_rect: Option<egui::Rect>,
     /// Which opening of the EXTRAS window this is, and whether it was open last
     /// frame — see [`extras`].
     extras_epoch: u32,
@@ -2281,6 +2285,7 @@ impl SdroxideApp {
             show_extras: false,
             tool_place: None,
             tool_rect: None,
+            pane_rect: None,
             extras_epoch: 0,
             top_bar_bottom: 0.0,
             extras_was_open: false,

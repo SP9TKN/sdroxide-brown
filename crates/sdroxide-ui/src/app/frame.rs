@@ -805,6 +805,9 @@ impl eframe::App for SdroxideApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // This card's area — what its tool windows are kept inside and placed
+        // against (see `tool_window_egui`).
+        self.pane_rect = Some(ui.available_rect_before_wrap());
         let now = ctx.input(|i| i.time);
         self.konami.tick(ctx.input(|i| i.stable_dt).min(0.25));
         // The profile's stored key bindings, offered when this client has not
@@ -3429,6 +3432,17 @@ impl SdroxideApp {
         if let Some(p) = place {
             win_id = win_id.with(p.epoch);
         }
+        // **The window belongs to its card.** It is kept inside the card's area
+        // and remembers its place relative to it, not to the screen (SP9TKN,
+        // 2026-11-11: "never where I put them, they jump between cards, every
+        // card has to have its own windows"). Placed on the screen, a window
+        // stayed where the screen had it while its card moved — another tab in
+        // the pane, the split changing, an RDP session at another resolution —
+        // and stood over a neighbouring card, looking like that card's own. The
+        // id is already this radio's (`salted_id`), so the place is too.
+        let pane = self.pane_rect.filter(|r| r.is_positive()).unwrap_or_else(|| ctx.content_rect());
+        let off_id = win_id.with("card-offset");
+        let off: Option<egui::Vec2> = ctx.data_mut(|d| d.get_persisted(off_id));
         #[cfg_attr(target_arch = "wasm32", allow(unused))]
         let mut body_top = f32::NAN;
         let mut w = egui::Window::new(title)
@@ -3444,12 +3458,19 @@ impl SdroxideApp {
                 crate::layout::window_h(ctx, default_size[1]),
             ))
             // A cap so no remembered — or future — size can take the whole
-            // screen. The body sits at the top now (the ⇱ chip is a one-row
+            // card. The body sits at the top now (the ⇱ chip is a one-row
             // allocation), so a large window is merely large, not broken; this
             // just keeps it sane.
-            .max_size(ctx.content_rect().size() * 0.95);
+            .max_size(pane.size() * 0.95)
+            .constrain_to(pane);
         if let Some(p) = place {
             w = w.default_pos(p.pos).default_size(p.size);
+        }
+        // Where it was put on this card. A drag still moves it: egui takes the
+        // drag from where this frame put it, and the new place is read back
+        // from the response below.
+        if let Some(off) = off {
+            w = w.current_pos(pane.min + off);
         }
         if min_size[0] > 0.0 {
             w = w
@@ -3463,7 +3484,7 @@ impl SdroxideApp {
                 crate::layout::window_w(ctx, default_size[0]),
                 crate::layout::window_h(ctx, default_size[1]),
             );
-            w = w.default_pos(ctx.content_rect().center() - want * 0.5);
+            w = w.default_pos(pane.center() - want * 0.5);
         }
         let resp = w.show(ctx, |ui| {
             crate::chrome::window_body_bg(ui);
@@ -3479,6 +3500,10 @@ impl SdroxideApp {
         #[cfg_attr(target_arch = "wasm32", allow(unused))]
         let mut detach = false;
         if let Some(r) = &resp {
+            let off_now = r.response.rect.min - pane.min;
+            if off.is_none_or(|o| (o - off_now).length() > 0.5) {
+                ctx.data_mut(|d| d.insert_persisted(off_id, off_now));
+            }
             self.tool_rect = Some(r.response.rect);
             crate::chrome::paint_window_border(ctx, &r.response);
             #[cfg(not(target_arch = "wasm32"))]
