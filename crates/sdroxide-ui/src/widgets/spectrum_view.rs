@@ -2354,6 +2354,17 @@ pub fn show_ext(
             // the span in steps below `ZOOM_EPS` accumulates towards one rather
             // than resetting the comparison every frame and never arriving.
             ui.data_mut(|d| d.insert_temp(centring_id, Some((vfo, view.span()))));
+        } else if asked.is_none()
+            && off_centre(view, vfo, rect.width())
+            && cannot_centre(view, vfo, zoom_center, zoom_span, rect.width())
+        {
+            // The window cannot hold the dial in the very middle — an audio
+            // rig's window starts at the dial — but a dragged view still comes
+            // back to it, as near as the window allows, without asking the front
+            // end for anything (SP9TKN, 2026-11-11: the IC-7100's spectrum
+            // stayed where it was dragged; "it has to come back to the set
+            // frequency").
+            center_on_dial(view, vfo, zoom_center, zoom_span, rect.width());
         }
         ui.data_mut(|d| {
             d.insert_temp(asked_id, asked);
@@ -4924,6 +4935,11 @@ mod ctr_zoom_sim {
                     });
                 }
                 self.centred_at = Some((vfo, view.span()));
+            } else if asked.is_none()
+                && off_centre(view, vfo, rect.width())
+                && cannot_centre(view, vfo, zoom_center, zoom_span, rect.width())
+            {
+                center_on_dial(view, vfo, zoom_center, zoom_span, rect.width());
             }
             self.asked = asked;
             let (clamp_center, clamp_span) = self.pan.view_bounds(dev_center, DEV_SPAN);
