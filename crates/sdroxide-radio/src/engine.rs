@@ -9978,13 +9978,12 @@ impl Engine {
     /// sideband — from the dial (audio 0 Hz) to the passband's edge. Real
     /// audio's spectrum is symmetric about the dial and the other half is only
     /// its mirror, so it is not shown (SP9TKN, 2026-11-11: "from 0, no mirror —
-    /// what is the mirror for?"). A carrier-centred mode, whose signal
-    /// straddles the dial, keeps both halves.
+    /// what is the mirror for?"). Every mode, the carrier-centred ones too:
+    /// what the rig sends of SSTV-FM, packet or APRS is its demodulated audio,
+    /// which starts at 0 Hz like any other.
     fn audio_window_about(&self, dial: f64) -> (f64, f64) {
         let mode = self.state.rx[0].mode;
-        if mode.is_carrier_centered() {
-            (dial - self.audio_bw, dial + self.audio_bw)
-        } else if mode.is_lower_sideband_at(dial) {
+        if mode.is_lower_sideband_at(dial) {
             (dial - self.audio_bw, dial)
         } else {
             (dial, dial + self.audio_bw)
@@ -15815,6 +15814,13 @@ impl Engine {
                     .into(),
             )));
         }
+        // A link with nothing to transmit on (SSTV, a beacon) has no use for the
+        // split an earlier link of this lock set up: it goes back as it was
+        // before the lock, as when the lock ends — the IC-7100 kept SPLIT and
+        // the old uplink on VFO B after a move from the repeater to SSTV.
+        if cfg.uplink.is_none() {
+            self.release_sat_split();
+        }
         // A CAT transceiver — on its own or behind a panadapter receiver —
         // transmits on its own split for the lock.
         if self.source.controls_rig_split() {
@@ -15883,7 +15889,17 @@ impl Engine {
         // switch, and yanking the dial back to where the lock started would
         // undo the operator's tuning across the passband.
         let same_bird = self.sat_lock.as_ref().is_some_and(|l| l.cfg.norad_id == cfg.norad_id);
-        if cfg.downlink_hz > 0.0 && !same_bird {
+        // Another *link* of the same satellite is a new lock as far as the dial
+        // is concerned: its downlink is somewhere else (SP9TKN, 2026-11-11:
+        // switching the ISS between SSTV, APRS and the repeater left the dial on
+        // the old link, the hold refusing the tune that came with the switch).
+        // Only the same link arriving again — a DOPPLER or ROTATOR flip — keeps
+        // the operator's tuning across the passband.
+        let same_link = same_bird
+            && self.sat_lock.as_ref().is_some_and(|l| {
+                (l.cfg.downlink_hz - cfg.downlink_hz).abs() < 1.0 && l.cfg.uplink == cfg.uplink
+            });
+        if cfg.downlink_hz > 0.0 && !same_link {
             self.state.active_vfo = Vfo::A;
             self.state.vfo_a_hz = cfg.downlink_hz;
             self.state.band = Band::containing(cfg.downlink_hz);
@@ -15991,6 +16007,21 @@ impl Engine {
         if self.sat_lock.take().is_none() {
             return;
         }
+        self.release_sat_split();
+        if let Some(tx) = self.tx.as_mut() {
+            tx.sat_nco = None;
+        }
+        self.update_tuning();
+        self.emit_state();
+        // The antenna stops chasing a satellite nobody is locked to.
+        self.drive_rotator();
+        let _ = self.event_tx.send(RadioEvent::SatTrack(None));
+    }
+
+    /// Give the rig's split back as it was before the lock took it: off, or the
+    /// operator's own SPLIT. When the lock ends, and when it moves to a link
+    /// with nothing to transmit on. A no-op when the lock never took it.
+    fn release_sat_split(&mut self) {
         // Step 2: restore the rig's split state.
         if self.sat_split_on {
             self.source.split_off();
@@ -16009,14 +16040,6 @@ impl Engine {
                 self.source.set_sat_split_on(true);
             }
         }
-        if let Some(tx) = self.tx.as_mut() {
-            tx.sat_nco = None;
-        }
-        self.update_tuning();
-        self.emit_state();
-        // The antenna stops chasing a satellite nobody is locked to.
-        self.drive_rotator();
-        let _ = self.event_tx.send(RadioEvent::SatTrack(None));
     }
 
     /// Find the freshest element set for a lock's catalogue number: an
@@ -16915,6 +16938,13 @@ impl Engine {
 
     fn conventional_dial_for(&self, rx: RxId, mode: Mode) -> Option<f64> {
         if rx != RxId::Main || self.state.rx[0].mode == mode {
+            return None;
+        }
+        // A satellite lock owns the dial: a mode change under it — the link
+        // switch sends one — never takes the radio to the mode's calling
+        // frequency. It did, past the lock's hold: SSTV-FM went to 144.500 and
+        // stayed there, Doppler and all (SP9TKN, 2026-11-11).
+        if self.sat_lock.is_some() {
             return None;
         }
         // `is_slotted` is the modes whose decodes are `Decode`s (see its

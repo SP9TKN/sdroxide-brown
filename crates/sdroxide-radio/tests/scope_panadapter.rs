@@ -255,3 +255,15 @@ fn a_lower_sideband_shows_its_audio_below_the_dial() {
     about(frame.center_hz, DIAL - AUDIO_BW / 2.0, "LSB's audio lies below the dial");
     assert_eq!(state.center_hz, DIAL - AUDIO_BW / 2.0);
 }
+
+/// The FM data modes too: what an audio-only rig sends of SSTV-FM, packet or
+/// APRS is demodulated audio from 0 Hz, so the window runs up from the dial
+/// without the mirror (SP9TKN, 2026-11-11: the IC-7100 in SSTV-FM still showed
+/// -4000..+4000 Hz).
+#[test]
+fn an_fm_data_mode_shows_its_audio_from_the_dial_up() {
+    let (frame, state) = run(false, &[Command::SetMode { rx: RxId::Main, mode: Mode::SstvFm }]);
+    about(frame.span_hz, AUDIO_BW, "one side of the dial, not both");
+    about(frame.center_hz, DIAL + AUDIO_BW / 2.0, "the audio runs up from the dial");
+    assert_eq!(state.center_hz, DIAL + AUDIO_BW / 2.0);
+}

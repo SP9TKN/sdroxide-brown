@@ -1446,20 +1446,32 @@ impl SdroxideApp {
                 if link.downlink.is_some() {
                     let active_hz = self.state.active_freq_hz();
                     let active = self.state.active_vfo;
-                    cmds.extend(tune_commands(link, active, active_hz));
-                    // Both halves of the link: its uplink onto the other VFO,
-                    // the one a split transmits on.
-                    let down = lock_downlink_hz(link, active_hz);
-                    if let Some(u) = SatUplink::from_link(link) {
-                        let other = match active {
-                            Vfo::A => Vfo::B,
-                            Vfo::B => Vfo::A,
-                        };
-                        cmds.push(Command::SetVfo { vfo: other, hz: u.uplink_for(down) });
+                    let moving_lock = locked_here && !on_this_link;
+                    if moving_lock {
+                        // Under the lock the dial is the lock's: the engine
+                        // refuses a tune (and says so), and the new lock below
+                        // carries the link's downlink and uplink itself. Only
+                        // the mode goes ahead of it (SP9TKN, 2026-11-11).
+                        cmds.push(Command::SetMode {
+                            rx: sdroxide_types::RxId::Main,
+                            mode: mode_for_link(link),
+                        });
+                    } else {
+                        cmds.extend(tune_commands(link, active, active_hz));
+                        // Both halves of the link: its uplink onto the other
+                        // VFO, the one a split transmits on.
+                        let down = lock_downlink_hz(link, active_hz);
+                        if let Some(u) = SatUplink::from_link(link) {
+                            let other = match active {
+                                Vfo::A => Vfo::B,
+                                Vfo::B => Vfo::A,
+                            };
+                            cmds.push(Command::SetVfo { vfo: other, hz: u.uplink_for(down) });
+                        }
                     }
                     // Locked to this satellite on another of its links: the lock
                     // follows to this one, uplink mapping and tone included.
-                    if locked_here && !on_this_link {
+                    if moving_lock {
                         let cfg = lock_cfg(active_hz, rotator);
                         cmds.push(Command::SetSatLock(Some(Box::new(cfg.clone()))));
                         win.sent = Some(cfg);
