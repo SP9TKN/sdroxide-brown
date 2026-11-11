@@ -294,24 +294,12 @@ impl SdroxideApp {
     /// is right whenever the lane is centred on the receiver, which is the
     /// usual case.
     pub(in crate::app) fn zoom_out_window(&self) -> (f64, f64) {
-        // **SSTV on a demod-audio front end.** Every other mode on such a source
-        // wants the whole audio band — it is all there is to see. SSTV does not:
-        // the picture is a fixed 1200-2300 Hz band of audio and the dial sits on
-        // the carrier, so a view fitted to the whole band shows it as a sliver
-        // off to one side and, at the span this one was set to, half of it off
-        // the right edge (the operator's own screenshot, 2.0.1). Fit the mode's
-        // own band instead — the same "the mode decides the window" rule
-        // `conventional_dial_for` applies to the dial.
-        //
-        // Only on an audio-mode source: an SDR owner may well want the wide view
-        // to watch the band around the picture, and on such a front end the
-        // picture lands centred anyway because the dial is not the carrier.
-        if self.caps.as_ref().is_some_and(|c| c.audio_mode)
-            && let Some(window) =
-                sstv_audio_window(self.state.rx[0].mode, self.state.active_freq_hz())
-        {
-            return window;
-        }
+        // Every mode on a demod-audio front end may be zoomed out to the whole
+        // audio band, SSTV included. SSTV still *opens* on its picture
+        // (`fit_sstv_view`, the 1200-2300 Hz band at 3 kHz), but that window
+        // used to be the widest the view could go, and an operator who wants
+        // the audio round it — or a 9600 Bd modem's audio, which is wider than
+        // 3 kHz — could not get there (SP9TKN, 2026-11-11).
         let dev_span = self.dev_span();
         let stated = self.caps.as_ref().map_or(0.0, |c| c.wide_span_hz);
         let span = match self.wide_window() {
@@ -1375,9 +1363,9 @@ pub(crate) fn display_span(rate: f64, usable: f64) -> f64 {
 }
 
 /// Where to put the view for SSTV — `None` for every other mode, so the
-/// caller keeps its own answer. On a demod-audio front end it is also the
-/// widest the view goes (see `zoom_out_window`); on an SDR it is only where
-/// the view opens (see `fit_sstv_view`).
+/// caller keeps its own answer. Only where the view opens (see
+/// `fit_sstv_view`), on every front end: the wheel goes wider from there, up
+/// to the whole band the front end delivers (see `zoom_out_window`).
 ///
 /// The side is the band's, not a guess: SSTV rides the **lower** sideband on
 /// 160/80/40 m, and [`Mode::is_lower_sideband_at`] already knows that because
