@@ -138,9 +138,13 @@ fn rit_moves_the_receive_dial_without_moving_the_vfo() {
     assert_eq!(state.vfo_a_hz, 14_074_000.0);
     // The panadapter axis has to describe the audio the rig is really sending,
     // which comes from the dial — not from the VFO the offset was measured off.
-    // A demod-audio window is centred on the dial: see
-    // `Engine::update_display_center`.
-    assert_eq!(state.center_hz, 14_074_700.0, "the window is centred on the dial");
+    // A demod-audio window runs from the dial (audio 0 Hz) up on an upper
+    // sideband, without the mirror below it: see `Engine::audio_window_about`.
+    assert_eq!(
+        state.center_hz - state.sample_rate / 2.0,
+        14_074_700.0,
+        "the window starts at the dial"
+    );
 }
 
 /// RIT switched off puts the dial back, rather than leaving the last offset

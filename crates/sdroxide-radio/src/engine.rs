@@ -3091,6 +3091,39 @@ fn chosen(name: &str) -> Option<String> {
 /// fast pass writes a few records a second rather than one per block.
 const TS_DOPPLER_STEP_HZ: f64 = 20.0;
 
+/// The dial a swapped-in front end leaves the radio on, when it is not the one
+/// it had: the front end's own centre, where that is a real answer (not 0 Hz)
+/// more than a hertz from the dial — a front end that could not go where it
+/// was asked is shown where it is.
+///
+/// Never while a satellite lock holds the dial. A CAT rig under a lock stands
+/// on the Doppler-corrected downlink this engine steered it to, so switching it
+/// off and on — or the reconnect after a dropped link — read that back as the
+/// dial, and from then on the correction was added to a dial that already held
+/// it (SP9TKN, 2026-11-11: 437.550 became 437.548241, the Doppler of that
+/// moment, and the IC-7100 sat 1.76 kHz off the satellite).
+fn swap_dial(dial: f64, source_center: f64, sat_held: bool) -> Option<f64> {
+    (!sat_held && source_center > 0.0 && (source_center - dial).abs() > 1.0).then_some(source_center)
+}
+
+#[cfg(test)]
+mod swap_dial_tests {
+    use super::swap_dial;
+
+    #[test]
+    fn a_front_end_that_landed_elsewhere_is_shown_where_it_is() {
+        assert_eq!(swap_dial(14_074_000.0, 14_100_000.0, false), Some(14_100_000.0));
+        assert_eq!(swap_dial(14_074_000.0, 14_074_000.4, false), None, "within a hertz");
+        assert_eq!(swap_dial(14_074_000.0, 0.0, false), None, "0 Hz is no answer");
+    }
+
+    #[test]
+    fn a_satellite_lock_keeps_the_published_downlink_across_a_reconnect() {
+        // The IC-7100 back on the air standing on the corrected downlink.
+        assert_eq!(swap_dial(437_550_000.0, 437_548_241.0, true), None);
+    }
+}
+
 /// What the I/Q buffer's recorder was last told, so a retune or a squelch
 /// change is sent once, when it happens.
 #[derive(Default)]
@@ -8049,16 +8082,16 @@ impl Engine {
             self.state.usable_hz = span;
             return;
         }
-        // The dial is the *middle* of the window, not its edge. A demod-audio
-        // rig hands us real audio, whose spectrum is symmetric about the
-        // carrier it came from, and the operator has no RF panorama to read the
-        // band off — so the tuned frequency is what belongs under the cursor.
-        // The whole passband is shown either side of it.
+        // The window runs from the dial — audio 0 Hz — to the passband's edge,
+        // on the side the mode puts its audio, without the mirror image a real
+        // audio spectrum has on the other side (see
+        // [`Engine::audio_window_about`]).
         // Where the rig is actually tuned, a satellite lock's correction
         // included — the audio is centred there (see `audio_rig_dial_hz`).
         let dial = self.state.rx_freq_hz() + self.sat_rx_doppler_hz();
-        self.state.center_hz = dial;
-        self.state.sample_rate = self.audio_bw * 2.0;
+        let (lo, hi) = self.audio_window_about(dial);
+        self.state.center_hz = (lo + hi) / 2.0;
+        self.state.sample_rate = hi - lo;
         // Demodulated audio is not an ADC's output: the band the demodulator
         // passed is the band there is.
         self.state.usable_hz = self.state.sample_rate;
@@ -9937,11 +9970,25 @@ impl Engine {
     /// The RF window the rig's demodulated audio covers: its passband, on the
     /// side of the dial the mode puts it.
     fn audio_band(&self) -> (f64, f64) {
-        // Symmetric about the dial: see `update_display_center` for why an
-        // audio-only front end puts the tuned frequency in the middle, not at
-        // the edge.
-        let dial = self.audio_rig_dial_hz();
-        (dial - self.audio_bw, dial + self.audio_bw)
+        self.audio_window_about(self.audio_rig_dial_hz())
+    }
+
+    /// A demod-audio rig's window about `dial`: the passband on the side of
+    /// the dial the mode puts its audio — above it, below it on a lower
+    /// sideband — from the dial (audio 0 Hz) to the passband's edge. Real
+    /// audio's spectrum is symmetric about the dial and the other half is only
+    /// its mirror, so it is not shown (SP9TKN, 2026-11-11: "from 0, no mirror —
+    /// what is the mirror for?"). A carrier-centred mode, whose signal
+    /// straddles the dial, keeps both halves.
+    fn audio_window_about(&self, dial: f64) -> (f64, f64) {
+        let mode = self.state.rx[0].mode;
+        if mode.is_carrier_centered() {
+            (dial - self.audio_bw, dial + self.audio_bw)
+        } else if mode.is_lower_sideband_at(dial) {
+            (dial - self.audio_bw, dial)
+        } else {
+            (dial, dial + self.audio_bw)
+        }
     }
 
     /// Where a demod-audio rig is actually tuned, which is where its audio is
@@ -10144,14 +10191,12 @@ impl Engine {
             if let Some((center_hz, span_hz)) = self.scope_main_window() {
                 return self.make_scope_frame(center_hz, span_hz);
             }
-            // The real audio's FFT is symmetric; the dial is audio-DC. It is
-            // shown centred — the whole passband either side of the dial — so
-            // the tuned frequency sits under the cursor on a front end with no
-            // RF panorama to read. USB's audio lands above the dial and LSB's
-            // below; the other half is the real signal's own mirror, which is
-            // what a real-audio spectrum has and no RF claim is made about it.
+            // The real audio's FFT is symmetric; the dial is audio-DC. USB's
+            // audio lands above the dial and LSB's below, and only that half is
+            // shown — the other one is the real signal's own mirror (see
+            // [`Engine::audio_window_about`]).
             let dial = self.audio_rig_dial_hz();
-            let vp = (dial - self.audio_bw, dial + self.audio_bw);
+            let vp = self.audio_window_about(dial);
             return self.analyzer.make_frame(
                 dial,
                 self.radio_fs,
@@ -17315,6 +17360,10 @@ impl Engine {
                 // check would ever ask for — the VFO is sitting on the centre.
                 self.follow_dial();
                 self.update_tuning();
+            } else {
+                // The audio window hangs off the side of the dial the mode
+                // puts its audio: USB to LSB moves it across.
+                self.update_display_center();
             }
         }
     }
@@ -19740,9 +19789,11 @@ impl Engine {
         // yet — an Icom over LAN whose first reply came after the connect
         // wait. Taken at its word it put both VFOs on 0, clamped them to the
         // bottom of the range and sent the radio there (#576).
-        if state.center_hz > 0.0 && (state.center_hz - self.state.active_freq_hz()).abs() > 1.0 {
-            state.vfo_a_hz = state.center_hz;
-            state.vfo_b_hz = state.center_hz;
+        if let Some(hz) =
+            swap_dial(self.state.active_freq_hz(), state.center_hz, self.sat_lock.is_some())
+        {
+            state.vfo_a_hz = hz;
+            state.vfo_b_hz = hz;
         }
         // …and a front end that cannot hear where the dial is takes it with it.
         // Not politeness: the dial is what every tune is judged against, so one
@@ -19769,6 +19820,12 @@ impl Engine {
         }
         state.band = Band::containing(state.active_freq_hz());
         self.state = state;
+        // Whatever the old front end was last sent, the one on the air now has
+        // not been told: under a satellite lock the corrected downlink (and the
+        // uplink on VFO B) go out to it with the first tune below, not only once
+        // the correction has next moved by a hertz.
+        self.sat_cat_last_freq = 0.0;
+        self.sat_vfo_b_last_freq = 0.0;
         // `sample_rate` and `decimation` above are the new front end's, but the
         // `usable_hz` that rode over from `..self.state.clone()` still belongs
         // to the old one. Swapping a switched-off stand-in (48 kHz) for a

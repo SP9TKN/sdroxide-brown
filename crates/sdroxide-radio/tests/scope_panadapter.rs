@@ -174,11 +174,13 @@ fn a_digital_mode_gets_the_audio_band_back() {
     // FT8 places stations by their audio offset within the passband. A 200 kHz
     // sweep at 421 Hz a bin cannot show one, so the scope stands aside.
     let (frame, state) = run(true, &[Command::SetMode { rx: RxId::Main, mode: Mode::Ft8 }]);
-    about(frame.span_hz, AUDIO_BW * 2.0, "a digital mode must keep the audio-band window");
-    assert_eq!(state.sample_rate, AUDIO_BW * 2.0);
-    // Real audio is symmetric about the dial, which is shown in the middle: the
-    // passband sits either side of it.
-    about(frame.center_hz, DIAL, "the audio window is centred on the dial");
+    about(frame.span_hz, AUDIO_BW, "a digital mode must keep the audio-band window");
+    assert_eq!(state.sample_rate, AUDIO_BW);
+    // Real audio is symmetric about the dial and only the mode's own side is
+    // shown, from audio 0 Hz up — FT8 is upper sideband, so above the dial,
+    // without the mirror below it (SP9TKN, 2026-11-11).
+    about(frame.center_hz, DIAL + AUDIO_BW / 2.0, "the audio window runs up from the dial");
+    assert_eq!(state.center_hz, DIAL + AUDIO_BW / 2.0);
 }
 
 /// Zoom in far enough and the scope stops being the better picture.
@@ -239,6 +241,17 @@ fn a_session_without_a_scope_is_left_as_it_was() {
     // one. With no sweeps at all the main lane is the audio FFT, exactly as
     // before — a front end that publishes nothing must not lose its panadapter.
     let (frame, state) = run(false, &[Command::SetMode { rx: RxId::Main, mode: Mode::Cw }]);
-    about(frame.span_hz, AUDIO_BW * 2.0, "the audio FFT is still the panadapter");
-    assert_eq!(state.sample_rate, AUDIO_BW * 2.0);
+    about(frame.span_hz, AUDIO_BW, "the audio FFT is still the panadapter");
+    assert_eq!(state.sample_rate, AUDIO_BW);
+}
+
+/// A lower sideband puts its audio below the dial, and that is the side shown —
+/// from audio 0 Hz at the dial down to the passband's edge, without the mirror
+/// above it (SP9TKN, 2026-11-11).
+#[test]
+fn a_lower_sideband_shows_its_audio_below_the_dial() {
+    let (frame, state) = run(false, &[Command::SetMode { rx: RxId::Main, mode: Mode::Lsb }]);
+    about(frame.span_hz, AUDIO_BW, "one side of the dial, not both");
+    about(frame.center_hz, DIAL - AUDIO_BW / 2.0, "LSB's audio lies below the dial");
+    assert_eq!(state.center_hz, DIAL - AUDIO_BW / 2.0);
 }
