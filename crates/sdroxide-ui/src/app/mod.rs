@@ -1813,6 +1813,10 @@ pub struct SdroxideApp {
     /// radio 0 — so a single-radio install keeps its saved layout — and
     /// `"view:<id>"` for every other radio.
     view_key: String,
+    /// This card's own key for which tool windows are open (`"tool_windows"`,
+    /// `"tool_windows:<id>"`): the station-wide mask opened a window on every
+    /// card at the next start once any card had it open (SP9TKN, 2026-11-11).
+    tool_windows_key: String,
     /// Multi-radio: another tab may append to the logbook file between this
     /// copy's reads, so re-read it before appending. False when this is the
     /// only instance, where the copy in memory is always current.
@@ -2127,6 +2131,18 @@ impl SdroxideApp {
         // Radio 0 keeps the historical key, so an existing installation keeps
         // its saved layout.
         let view_key = if radio_id == 0 { "view".to_string() } else { format!("view:{radio_id}") };
+        // **Which tool windows are open is this card's own.** The mask in the
+        // station's UI settings is shared by every card, so a SATELLITE window
+        // opened on the IC-7100 came up on SDR 2M too at the next start
+        // (SP9TKN, 2026-11-11). Each card keeps its own; one that has none yet
+        // starts with every tool window closed.
+        let tool_windows_key = if radio_id == 0 {
+            "tool_windows".to_string()
+        } else {
+            format!("tool_windows:{radio_id}")
+        };
+        ui_settings.tool_windows_open =
+            storage.and_then(|s| eframe::get_value::<u64>(s, &tool_windows_key)).unwrap_or(0);
         let mut view: ViewState =
             storage.and_then(|s| eframe::get_value(s, &view_key)).unwrap_or_default();
         view.migrate();
@@ -2750,6 +2766,7 @@ impl SdroxideApp {
             konami: Default::default(),
             station_writer,
             view_key,
+            tool_windows_key,
             shared_log: false,
             radio_id,
             radio_roster: Vec::new(),

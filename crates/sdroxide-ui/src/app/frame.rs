@@ -2338,6 +2338,8 @@ impl eframe::App for SdroxideApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, &self.view_key, &self.view);
+        // Every card its own open tool windows — see `tool_windows_key`.
+        eframe::set_value(storage, &self.tool_windows_key, &self.ui_settings.tool_windows_open);
         // The station-wide keys are written by exactly one tab — every tab
         // holds its own copy of these, and the last to save would otherwise
         // overwrite the tab the operator actually changed them on.
