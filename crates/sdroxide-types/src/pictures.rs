@@ -217,6 +217,39 @@ pub struct ImageListing {
     pub dir: String,
 }
 
+/// The time part of a received picture's file name: the UTC date and time it
+/// was received, saying it is UTC — `2026-11-13_19-17-17_UTC`.
+///
+/// Readable as it stands in a file manager, which a count of milliseconds was
+/// not (SP9TKN, 2026-11-13: "make me good names — and write that it is UTC in
+/// the name"). Only the characters [`safe_name`] accepts, so a remote gallery
+/// can still ask for the file by it.
+pub fn picture_name_stamp(unix: i64) -> String {
+    let (y, mo, d, h, mi, s) = crate::utc_ymd_hms(unix);
+    format!("{y:04}-{mo:02}-{d:02}_{h:02}-{mi:02}-{s:02}_UTC")
+}
+
+/// The Unix time a [`picture_name_stamp`] stands for; `None` for anything
+/// that is not one, a date that cannot be, or a time without its `_UTC`.
+fn parse_picture_name_stamp(stamp: &str) -> Option<i64> {
+    let stamp = stamp.strip_suffix("_UTC")?;
+    let (date, time) = stamp.split_once('_')?;
+    let num = |part: &str| -> Option<u32> {
+        (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse().ok())?
+    };
+    let mut date = date.split('-');
+    let (y, mo, d) = (num(date.next()?)?, num(date.next()?)?, num(date.next()?)?);
+    let mut time = time.split('-');
+    let (h, mi, s) = (num(time.next()?)?, num(time.next()?)?, num(time.next()?)?);
+    if date.next().is_some() || time.next().is_some() {
+        return None;
+    }
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    Some(crate::ymd_hms_to_unix(i64::from(y), mo, d, h, mi, s))
+}
+
 /// When a stored picture was received, read out of its file name.
 ///
 /// The name is the only timestamp there is — neither store writes a sidecar —
@@ -224,11 +257,11 @@ pub struct ImageListing {
 /// it did not write, and the caller falls back to the modification time.
 pub fn received_at(kind: ImageKind, name: &str) -> Option<i64> {
     match kind {
-        // `sstv-<unix millis>.png`, as the engine writes it — and
-        // `sstv-<unix millis>-2.png` for the second picture two receivers
-        // finished in the same millisecond, which is the same instant and must
-        // read as such rather than fall back to the file's own time (review,
-        // 2026-11-04).
+        // `sstv-<UTC stamp>.png` as the engine writes it since 2026-11-13 (see
+        // [`picture_name_stamp`]), and before that `sstv-<unix millis>.png` —
+        // each with `-2` for a second picture finished in the same instant,
+        // which is the same instant and must read as such rather than fall
+        // back to the file's own time (review, 2026-11-04).
         ImageKind::Sstv => {
             let rest = name.strip_prefix("sstv-")?;
             // `sstv-r<radio>-<ms>.png`: the receiver's tag goes first.
@@ -243,7 +276,7 @@ pub fn received_at(kind: ImageKind, name: &str) -> Option<i64> {
                 Some((ms, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => ms,
                 _ => digits,
             };
-            digits.parse::<i64>().ok().map(|ms| ms / 1000)
+            digits.parse::<i64>().ok().map(|ms| ms / 1000).or_else(|| parse_picture_name_stamp(digits))
         }
         ImageKind::Wefax => crate::WefaxChartMeta::from_file_name(name).map(|m| m.unix),
     }
@@ -352,6 +385,36 @@ mod tests {
         for foreign in ["holiday.png", "sstv-.png", "sstv-abc.png", "wefax.png"] {
             assert_eq!(received_at(ImageKind::Sstv, foreign), None, "{foreign}");
             assert_eq!(received_at(ImageKind::Wefax, foreign), None, "{foreign}");
+        }
+    }
+
+    /// The names written since 2026-11-13 carry the time readably, in UTC and
+    /// saying so, and read back to the same instant — with the receiver's tag,
+    /// without it, and with the counter of a second picture in the same second.
+    #[test]
+    fn a_readable_picture_name_says_utc_and_reads_back() {
+        let unix = crate::ymd_hms_to_unix(2026, 11, 13, 19, 17, 17);
+        assert_eq!(picture_name_stamp(unix), "2026-11-13_19-17-17_UTC");
+        for name in [
+            "sstv-r4-2026-11-13_19-17-17_UTC.png",
+            "sstv-r4-2026-11-13_19-17-17_UTC-2.png",
+            "sstv-2026-11-13_19-17-17_UTC.png",
+        ] {
+            assert_eq!(received_at(ImageKind::Sstv, name), Some(unix), "{name}");
+            assert_eq!(safe_name(name), Some(name), "{name} must be fetchable by name");
+        }
+        assert_eq!(sstv_radio_of("sstv-r4-2026-11-13_19-17-17_UTC.png"), Some(4));
+        assert_eq!(sstv_radio_of("sstv-2026-11-13_19-17-17_UTC.png"), None);
+        // The old millisecond names still read, and to the same second.
+        assert_eq!(received_at(ImageKind::Sstv, "sstv-r4-1794597437251.png"), Some(1_794_597_437));
+        assert_eq!(picture_name_stamp(1_794_597_437), "2026-11-13_19-17-17_UTC");
+        // Not a stamp: no `_UTC`, an impossible month, no time.
+        for bad in [
+            "sstv-r4-2026-11-13_19-17-17.png",
+            "sstv-r4-2026-13-13_19-17-17_UTC.png",
+            "sstv-r4-2026-11-13_UTC.png",
+        ] {
+            assert_eq!(received_at(ImageKind::Sstv, bad), None, "{bad}");
         }
     }
 

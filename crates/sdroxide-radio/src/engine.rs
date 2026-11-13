@@ -22704,8 +22704,9 @@ fn save_image_rx(kind: &str, png: &[u8]) -> Option<String> {
     save_image_rx_as(kind, kind, png)
 }
 
-/// [`save_image_rx`] with a file-name prefix of its own (`prefix-<ms>.png`) in
-/// `kind`'s store.
+/// [`save_image_rx`] with a file-name prefix of its own in `kind`'s store:
+/// `prefix-2026-11-13_19-17-17_UTC.png`, the moment it was saved in UTC (see
+/// `sdroxide_types::picture_name_stamp`).
 fn save_image_rx_as(kind: &str, prefix: &str, png: &[u8]) -> Option<String> {
     let dir = match sdroxide_config::image_rx_dir(kind) {
         Ok(d) => d,
@@ -22714,11 +22715,11 @@ fn save_image_rx_as(kind: &str, prefix: &str, png: &[u8]) -> Option<String> {
             return None;
         }
     };
-    let ts = std::time::SystemTime::now()
+    let unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
+        .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let name = free_image_name(&dir, prefix, ts);
+    let name = free_image_name(&dir, prefix, &sdroxide_types::picture_name_stamp(unix));
     let path = dir.join(&name);
     match std::fs::write(&path, png) {
         Ok(()) => Some(name),
@@ -22736,7 +22737,7 @@ fn save_image_rx_as(kind: &str, prefix: &str, png: &[u8]) -> Option<String> {
 /// millisecond, so the plain name is written twice and the first is lost (the
 /// same fault WEFAX had, fixed the same way: the first keeps the plain name and
 /// the later ones take `-2`, `-3`).
-fn free_image_name(dir: &std::path::Path, kind: &str, ts: u128) -> String {
+fn free_image_name(dir: &std::path::Path, kind: &str, ts: &str) -> String {
     let mut name = format!("{kind}-{ts}.png");
     for n in 2..=99u32 {
         if !dir.join(&name).exists() {
@@ -22762,7 +22763,8 @@ mod image_name_tests {
     fn a_picture_two_receivers_finish_at_once_keeps_both() {
         let dir = std::env::temp_dir().join(format!("sdroxide-image-names-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let ts = 1_790_000_000_000u128;
+        let ts = sdroxide_types::picture_name_stamp(1_790_000_000);
+        let ts = ts.as_str();
         assert_eq!(
             free_image_name(&dir, "sstv", ts),
             format!("sstv-{ts}.png"),
