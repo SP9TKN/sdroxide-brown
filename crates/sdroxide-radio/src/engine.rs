@@ -8093,9 +8093,10 @@ impl Engine {
         // on the side the mode puts its audio, without the mirror image a real
         // audio spectrum has on the other side (see
         // [`Engine::audio_window_about`]).
-        // Where the rig is actually tuned, a satellite lock's correction
-        // included — the audio is centred there (see `audio_rig_dial_hz`).
-        let dial = self.state.rx_freq_hz() + self.sat_rx_doppler_hz();
+        // From the published dial, a satellite lock's correction left out (see
+        // `audio_rig_dial_hz`): the picture of the audio stands still through
+        // a pass.
+        let dial = self.state.rx_freq_hz();
         let (lo, hi) = self.audio_window_about(dial);
         self.state.center_hz = (lo + hi) / 2.0;
         self.state.sample_rate = hi - lo;
@@ -9997,12 +9998,22 @@ impl Engine {
         }
     }
 
-    /// Where a demod-audio rig is actually tuned, which is where its audio is
-    /// centred: the dial, plus a satellite lock's receive correction, which on
-    /// such a rig rides on its VFO rather than on a DDC. Everything that lays
-    /// that audio out against RF (the window, the frames) goes from here.
+    /// Where a demod-audio rig's audio is laid out against RF: the published
+    /// dial. Everything that draws that audio (the window, the frames) goes
+    /// from here.
+    ///
+    /// A satellite lock's receive correction is deliberately not in it. On such
+    /// a rig the correction rides the VFO (see the CAT steering in the dial
+    /// handler), and the whole point of riding it is that the signal stays on
+    /// one audio tone. Laid out from the corrected frequency, the picture of
+    /// that audio — its 0 Hz, the scale, the waterfall, and under it the view
+    /// the operator had set — moved with every Doppler step while the signal
+    /// stood still, until an hour after a pass the view was looking at
+    /// 9.5-12.9 kHz of empty audio (SP9TKN, 2026-11-13: "on the audio spectrum
+    /// nothing should move with the Doppler; by hand it should move; the
+    /// Doppler correction of course has to work").
     fn audio_rig_dial_hz(&self) -> f64 {
-        self.state.active_freq_hz() + if self.audio_mode { self.sat_rx_doppler_hz() } else { 0.0 }
+        self.state.active_freq_hz()
     }
 
     /// While a CAT rig transmits under its own control with a satellite lock's

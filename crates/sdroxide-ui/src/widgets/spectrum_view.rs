@@ -147,11 +147,6 @@ pub struct WindowPan {
     /// view would shrink a restored window to the I/Q and the operator's zoom
     /// would be gone before the answer arrived.
     pub known: bool,
-    /// The spectrum is the rig's demodulated audio, laid out against RF from
-    /// the dial — a CAT rig on its sound card. Its waterfall keeps an audio
-    /// axis through a retune rather than an RF one (see
-    /// `waterfall_gpu::audio_history_move`).
-    pub audio: bool,
 }
 
 impl WindowPan {
@@ -168,13 +163,7 @@ impl WindowPan {
             .find(|&&(lo, hi)| (lo..=hi).contains(&center_hz))
             .copied()
             .unwrap_or((f64::MIN, f64::MAX));
-        Self {
-            movable: !caps.audio_mode && !caps.center_is_dial,
-            limits,
-            outer: None,
-            known: true,
-            audio: caps.audio_mode,
-        }
+        Self { movable: !caps.audio_mode && !caps.center_is_dial, limits, outer: None, known: true }
     }
 
     /// Add the full-band window the view may zoom out into — see
@@ -2570,12 +2559,6 @@ pub fn show_ext(
             wf_id: wf.wf_id,
             tex_w: wf.tex_w,
             flatten: view.flatten,
-            // A rig's demodulated audio keeps an audio axis through a retune
-            // (see `waterfall_gpu::audio_history_move`); the side of the dial
-            // its window opens on decides which way audio runs across it.
-            audio_axis: pan
-                .audio
-                .then(|| state.rx[0].mode.is_lower_sideband_at(state.active_freq_hz())),
         },
     ));
 
@@ -4506,17 +4489,6 @@ mod tests {
     /// An ordinary SDR: a centre of its own, and no published range in the way.
     fn movable() -> WindowPan {
         WindowPan::of(Some(&sdroxide_types::DeviceCaps::default()), 0.0)
-    }
-
-    /// A rig that hands over demodulated audio says so, and only that one: its
-    /// waterfall is drawn on an audio axis (see
-    /// `waterfall_gpu::audio_history_move`).
-    #[test]
-    fn only_an_audio_rig_asks_for_an_audio_waterfall() {
-        assert!(!movable().audio);
-        let caps = sdroxide_types::DeviceCaps { audio_mode: true, ..Default::default() };
-        let pan = WindowPan::of(Some(&caps), 0.0);
-        assert!(pan.audio && !pan.movable);
     }
 
     /// A slow, careful drag must place the dial exactly where it is released —

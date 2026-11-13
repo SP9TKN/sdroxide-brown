@@ -93,47 +93,6 @@ fn history_move(have: (f64, f64), want: (f64, f64), cols: f64) -> Option<History
     }
 }
 
-/// What an audio spectrum's history does with the next frame.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum AudioStep {
-    /// Leave the picture where it is and take the frame's axis as its own.
-    Keep,
-    /// The span changed: resample, as any zoom does.
-    Rescale,
-    /// The window turned round onto the other side of the dial: start clean.
-    Restart,
-}
-
-/// How a waterfall drawn on a rig's demodulated audio follows a new frame.
-///
-/// The axis is audio, whatever the frame says in RF: 1500 Hz of tone is the
-/// same column before and after the dial moves. The engine lays such a window
-/// out from the dial (`audio_window_about`), so every retune moves the frame's
-/// centre by exactly as much as the dial and nothing on the picture. A
-/// satellite lock's Doppler step is the case that showed it: it retunes the
-/// rig every second or so precisely so the signal stays on one tone, and
-/// sliding the history by each step, as an RF waterfall must, dragged the
-/// whole picture sideways under a signal that was standing still.
-///
-/// A zoom still resamples. Crossing from USB to LSB turns the window round on
-/// the dial — audio runs the other way across it — so nothing drawn before
-/// lines up with anything after, and the history starts again.
-fn audio_history_move(
-    have: (f64, f64),
-    want: (f64, f64),
-    cols: f64,
-    was_lsb: Option<bool>,
-    lsb: bool,
-) -> AudioStep {
-    if have.1 > 0.0 && was_lsb.is_some_and(|was| was != lsb) {
-        return AudioStep::Restart;
-    }
-    match history_move(have, want, cols) {
-        Some(HistoryMove::Rescale) => AudioStep::Rescale,
-        Some(HistoryMove::Shift(_)) | None => AudioStep::Keep,
-    }
-}
-
 /// What every radio's waterfall shares: compiled pipelines, bind-group
 /// layouts and samplers. Built once in [`init`].
 struct Shared {
@@ -501,9 +460,6 @@ struct WaterfallResources {
     current_lut: Option<usize>,
     last_center: f64,
     last_span: f64,
-    /// Which side of the dial an audio spectrum's window opened on last frame,
-    /// `None` on an RF one. See [`audio_history_move`].
-    last_audio_lsb: Option<bool>,
     /// Per-column lift, in ramp steps, carried from row to row.
     ///
     /// One entry per texture column, in the same column space as the history
@@ -871,7 +827,6 @@ impl WaterfallResources {
             current_lut: None,
             last_center: 0.0,
             last_span: 0.0,
-            last_audio_lsb: None,
             flatten: Vec::new(),
         }
     }
@@ -909,11 +864,6 @@ pub struct WaterfallCallback {
     /// Raise columns sitting below their neighbours' floor — see
     /// [`ViewState::flatten`](crate::view::ViewState::flatten).
     pub flatten: bool,
-    /// `Some(lsb)` where the frame is a rig's demodulated audio laid out from
-    /// the dial — lower sideband when its window opens below the dial. The
-    /// history then keeps an audio axis through a retune: see
-    /// [`audio_history_move`]. `None` on every RF spectrum.
-    pub audio_axis: Option<bool>,
 }
 
 impl CallbackTrait for WaterfallCallback {
@@ -974,34 +924,8 @@ impl CallbackTrait for WaterfallCallback {
             // window), remap the existing history onto the new axis instead of
             // clearing it, so the waterfall continues.
             let cols = f64::from(r.tex_w);
-            let have = (r.last_center, r.last_span);
-            let want = (frame.center_hz, frame.span_hz);
-            let mv = match self.audio_axis {
-                // A rig's demodulated audio: the history keeps an audio axis
-                // and does not slide with the dial (see `audio_history_move`).
-                Some(lsb) => {
-                    let step = audio_history_move(have, want, cols, r.last_audio_lsb, lsb);
-                    r.last_audio_lsb = Some(lsb);
-                    match step {
-                        AudioStep::Keep => {
-                            if frame.span_hz > 0.0 && r.last_span > 0.0 {
-                                r.last_center = frame.center_hz;
-                            }
-                            None
-                        }
-                        AudioStep::Rescale => Some(HistoryMove::Rescale),
-                        // Read below as a first frame: cleared, then on this axis.
-                        AudioStep::Restart => {
-                            r.last_span = 0.0;
-                            Some(HistoryMove::Rescale)
-                        }
-                    }
-                }
-                None => {
-                    r.last_audio_lsb = None;
-                    history_move(have, want, cols)
-                }
-            };
+            let mv =
+                history_move((r.last_center, r.last_span), (frame.center_hz, frame.span_hz), cols);
             if let Some(mv) = mv {
                 if r.last_span > 0.0 {
                     // Destination column (new axis) -> source column (old axis):
@@ -1247,7 +1171,7 @@ impl CallbackTrait for WaterfallCallback {
 
 #[cfg(test)]
 mod history_move_tests {
-    use super::{AudioStep, HistoryMove, audio_history_move, history_move};
+    use super::{HistoryMove, history_move};
 
     /// A 2048-column history over 2 MHz: a column is a bit under a kilohertz.
     const COLS: f64 = 2048.0;
@@ -1302,53 +1226,6 @@ mod history_move_tests {
     #[test]
     fn a_frame_with_no_span_moves_nothing() {
         assert_eq!(history_move((14e6, SPAN), (14e6, 0.0), COLS), None);
-    }
-
-    /// The audio waterfall this was written for: a satellite lock retunes an
-    /// audio rig a few hundred hertz at a time, and the picture — audio, from
-    /// the dial up — must not move at all, however many columns that is.
-    #[test]
-    fn an_audio_history_keeps_its_place_when_the_dial_moves() {
-        let span = 20_000.0;
-        let have = (437_550_000.0 + span / 2.0, span);
-        for step in [300.0, -300.0, 5_000.0] {
-            let want = (have.0 + step, span);
-            assert_eq!(audio_history_move(have, want, COLS, Some(false), false), AudioStep::Keep);
-        }
-        // The same move on an RF waterfall is a slide.
-        assert!(matches!(
-            history_move(have, (have.0 + 300.0, span), COLS),
-            Some(HistoryMove::Shift(_))
-        ));
-    }
-
-    /// Zooming the audio spectrum still has to resample what is there.
-    #[test]
-    fn an_audio_history_still_resamples_on_a_zoom() {
-        let have = (437_560_000.0, 20_000.0);
-        assert_eq!(
-            audio_history_move(have, (437_552_500.0, 5_000.0), COLS, Some(false), false),
-            AudioStep::Rescale
-        );
-    }
-
-    /// USB to LSB turns audio round on the dial: nothing old lines up.
-    #[test]
-    fn an_audio_history_starts_again_when_the_sideband_turns_round() {
-        let have = (7_090_000.0 + 1_500.0, 3_000.0);
-        assert_eq!(
-            audio_history_move(have, (7_090_000.0 - 1_500.0, 3_000.0), COLS, Some(false), true),
-            AudioStep::Restart
-        );
-    }
-
-    /// The first frame on an empty audio history starts clean, like an RF one.
-    #[test]
-    fn an_empty_audio_history_starts_clean() {
-        assert_eq!(
-            audio_history_move((0.0, 0.0), (437_560_000.0, 20_000.0), COLS, None, false),
-            AudioStep::Rescale
-        );
     }
 }
 

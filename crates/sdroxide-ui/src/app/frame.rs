@@ -2651,6 +2651,9 @@ impl SdroxideApp {
             // The operator's own frequency table wins over the built-in one —
             // the same rule the SAT window and the 3D pass view apply, so the
             // labels cannot disagree with the pane that lists them.
+            // On a demod-audio rig they are drawn where the audio is, on the
+            // published dial — see below.
+            let audio_rig = self.caps.as_ref().is_some_and(|c| c.audio_mode);
             let sat_bands: Vec<sdroxide_types::SatBand> =
                 self.sat_track
                     .as_ref()
@@ -2658,15 +2661,17 @@ impl SdroxideApp {
                         let freqs = self.sat_cfg.freqs_for(t.norad_id).cloned().or_else(|| {
                             sdroxide_solar::satfreq::builtin_for(t.norad_id).cloned()
                         })?;
-                        Some(sdroxide_types::sat_bands(&freqs, t.doppler_rx_hz))
+                        let shift = if audio_rig { 0.0 } else { t.doppler_rx_hz };
+                        Some(sdroxide_types::sat_bands(&freqs, shift))
                     })
                     .unwrap_or_default();
             // A CAT rig under a satellite lock is tuned to the dial plus the
-            // receive correction, and the engine lays its audio out there (the
-            // window and the frames). The dial and its passband are drawn there
-            // too, so the panadapter follows the radio's VFO A as the readout
-            // does, and anything tuned on it is moved back onto the published
-            // dial.
+            // receive correction, but what it hands over is its audio, and the
+            // correction is there to hold the signal on one tone of it. So the
+            // engine lays that audio out from the published dial, and the dial
+            // and its passband are drawn there too: nothing on the panadapter
+            // moves with the Doppler, a hand on the dial still moves it, and the
+            // readout alone shows the corrected frequency (SP9TKN, 2026-11-13).
             //
             // While the rig transmits (keyed from here or from its microphone)
             // the over is on the uplink, and the engine frames it there: the
@@ -2678,13 +2683,14 @@ impl SdroxideApp {
             // well: the line stands where the receiver listens, which is where
             // the signal is, and matches the readout (SP9TKN, 2026-11-10).
             let sat = self.sat_track.as_ref().filter(|t| t.corrections_active);
-            let audio_rig = self.caps.as_ref().is_some_and(|c| c.audio_mode);
             let on_air = self.state.tx.ptt || self.state.tx.tune || self.state.tx.rig_keyed;
             let sat_tx_up = sat
                 .filter(|_| on_air && audio_rig)
                 .and_then(|t| t.uplink_hz.map(|u| u + t.doppler_tx_hz));
             let sat_shift = match (sat, sat_tx_up) {
                 (_, Some(up)) => up - self.state.active_freq_hz(),
+                // The audio is drawn from the published dial (above).
+                (Some(_), None) if audio_rig => 0.0,
                 (Some(t), None) => t.doppler_rx_hz,
                 (None, None) => 0.0,
             };
