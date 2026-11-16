@@ -3617,6 +3617,16 @@ multi-pane-right = Tylko prawy panel
 
 multi-pane-any = Oba panele
 
+multi-hide-tab = Ukryj kartę
+
+multi-hide-tab-hint = Zdejmij kartę tego radia z paska. Radio zostaje dokładnie takie, jakie jest, włączone albo wyłączone, ze wszystkimi ustawieniami. Ustawienia → Radio dalej je pokazują, z przyciskiem UKRYTA, który przywraca kartę.
+
+multi-hide-tab-last = Ostatniej karty na pasku nie można ukryć.
+
+settings-radio-hidden-tab = UKRYTA
+
+settings-radio-hidden-tab-hint = Karta tego radia jest ukryta na pasku okna głównego. Kliknij, żeby ją przywrócić.
+
 tx-off-band = NADAWANIE ZABRONIONE — { $freq } MHz ({ $band }) nie jest zatwierdzonym pasmem nadawania. Zaznacz je i zatwierdź w Ustawienia → Radio → Pasma nadawania.
 
 tx-off-unconfirmed = NADAWANIE ZABRONIONE — pasma nadawania tego radia nie są jeszcze zatwierdzone. Sprawdź je i potwierdź w Ustawienia → Radio → Pasma nadawania.

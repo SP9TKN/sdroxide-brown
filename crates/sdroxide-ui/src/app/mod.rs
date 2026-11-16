@@ -1899,6 +1899,9 @@ pub(crate) struct RadioChip {
     /// `/ws`. It is not offered for closing anywhere, because no station will
     /// let go of it.
     pub first_of_station: bool,
+    /// Kept off the main window's strip (its right-click menu). Settings →
+    /// Radio still lists it, with the way back.
+    pub hidden: bool,
 }
 
 impl RadioChip {
@@ -1971,6 +1974,12 @@ pub(crate) enum RadioTabRequest {
     Power {
         id: u32,
         on: bool,
+    },
+    /// Take this radio's tab off the main window's strip, or put it back —
+    /// see [`sdroxide_config::RadioSlot::hidden`].
+    Hide {
+        id: u32,
+        hidden: bool,
     },
     /// Rebuild another radio's front end. Queued when a radio that has been
     /// lent out as a panadapter receiver is reconfigured: the device is open on

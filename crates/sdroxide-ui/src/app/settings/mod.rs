@@ -5275,6 +5275,20 @@ impl SdroxideApp {
                         on: !chip.enabled,
                     });
                 }
+                // A tab hidden from the main window's strip (its right-click
+                // menu) is still here, where every radio is, and this is the
+                // way back.
+                if chip.hidden
+                    && crate::chrome::chip(
+                        ui,
+                        true,
+                        RichText::new(tr!("settings-radio-hidden-tab")).size(11.0),
+                    )
+                    .on_hover_text(tr!("settings-radio-hidden-tab-hint"))
+                    .clicked()
+                {
+                    requests.push(crate::app::RadioTabRequest::Hide { id: chip.id, hidden: false });
+                }
                 // The first radio is the station: it runs the shared network
                 // services and the legacy configuration, and it stays.
                 //

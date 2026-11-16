@@ -146,6 +146,11 @@ enum StripAction {
         id: u32,
         side: sdroxide_config::PaneSide,
     },
+    /// The tab's right-click menu: take this radio's tab off the strip.
+    Hide {
+        id: u32,
+        hidden: bool,
+    },
     /// The **WINDOWS** menu on the strip: move one of the station's module
     /// windows in or out of its own OS window. Carried as an action because the
     /// strip is drawn from `&self` — it reads the state and says what was asked
@@ -283,6 +288,9 @@ pub struct MultiApp {
     /// Which side of a split each radio's tab is offered on, by tab id, as the
     /// roster records it (see [`sdroxide_config::PaneSide`]).
     pane_side: std::collections::HashMap<u32, sdroxide_config::PaneSide>,
+    /// The radios whose tabs are kept off the strip, by tab id, as the roster
+    /// records it (see [`sdroxide_config::RadioSlot::hidden`]).
+    hidden: std::collections::HashSet<u32>,
     factory: Option<RadioFactory>,
     /// When the **WINDOWS** menu opened, for its auto-fade — the same clock the
     /// other menus keep, and here rather than on an app because the strip is the
@@ -412,6 +420,7 @@ impl MultiApp {
         let peers_opened: std::collections::HashSet<String> =
             tabs.iter().filter_map(|t| t.app.peer_url()).collect();
         let pane_side = roster.radios.iter().map(|r| (r.id, r.pane)).collect();
+        let hidden = roster.radios.iter().filter(|r| r.hidden).map(|r| r.id).collect();
         // The keyboard starts on the leftmost pane's radio.
         let focused = tabs.iter().position(|t| t.id == panes[0]).unwrap_or(0);
         for (i, t) in tabs.iter_mut().enumerate() {
@@ -423,6 +432,7 @@ impl MultiApp {
             panes_saved: panes.clone(),
             panes,
             pane_side,
+            hidden,
             factory,
             #[cfg(not(target_arch = "wasm32"))]
             windows_popup_since: None,
@@ -682,6 +692,7 @@ impl MultiApp {
                 } else {
                     first_local == Some(t.id)
                 },
+                hidden: self.hidden.contains(&t.id),
             })
             .collect()
     }
@@ -766,6 +777,51 @@ impl MultiApp {
         self.focus_tab(i, ctx);
     }
 
+    /// Whether radio `id`'s tab may be hidden: one of this machine's own (only
+    /// they have a roster entry to keep it in), and not the last tab left on
+    /// the strip — with none, there would be nothing left to click.
+    fn can_hide(&self, id: u32) -> bool {
+        let Some(t) = self.tabs.iter().find(|t| t.id == id) else { return false };
+        !t.remote
+            && self
+                .tabs
+                .iter()
+                .any(|o| o.id != id && !self.hidden.contains(&o.id) && o.attached_to.is_none())
+    }
+
+    /// Take radio `id`'s tab off the strip, or put it back (see
+    /// [`sdroxide_config::RadioSlot::hidden`]). The radio itself is left as it
+    /// is. One on screen gives its pane up first: in a split that pane closes,
+    /// in a single view the first radio still on the strip takes its place.
+    fn set_hidden(&mut self, id: u32, hidden: bool, ctx: &egui::Context) {
+        if hidden {
+            if !self.can_hide(id) {
+                return;
+            }
+            if self.panes.contains(&id) {
+                if self.panes.len() > 1 {
+                    self.toggle_split(id, ctx);
+                } else {
+                    let next = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id != id && !self.hidden.contains(&t.id) && t.attached_to.is_none())
+                        .map(|t| t.id);
+                    if let Some(next) = next {
+                        self.show_in_pane(0, next, ctx);
+                    }
+                }
+            }
+            self.hidden.insert(id);
+        } else {
+            self.hidden.remove(&id);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(e) = sdroxide_config::set_radio_hidden(id, hidden) {
+            tracing::warn!("radios.json: radio {id}'s tab could not be (un)hidden: {e}");
+        }
+    }
+
     /// The ⊞ toggle: open a pane for radio `id`, or close the one it has.
     fn toggle_split(&mut self, id: u32, ctx: &egui::Context) {
         if let Some(k) = self.panes.iter().position(|&p| p == id) {
@@ -818,6 +874,7 @@ impl MultiApp {
                     }
                 }
                 RadioTabRequest::Power { id, on } => self.set_power(id, on),
+                RadioTabRequest::Hide { id, hidden } => self.set_hidden(id, hidden, ctx),
                 RadioTabRequest::Reopen(id) => {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                         t.app.reopen_source();
@@ -870,6 +927,7 @@ impl MultiApp {
                     }
                 }
                 StripAction::Power { id, on } => self.set_power(id, on),
+                StripAction::Hide { id, hidden } => self.set_hidden(id, hidden, ctx),
                 StripAction::Side { id, side } => {
                     self.pane_side.insert(id, side);
                     #[cfg(not(target_arch = "wasm32"))]
@@ -1035,6 +1093,12 @@ impl MultiApp {
                 if tab.attached_to.is_some() && !shown.contains(&tab.id) {
                     continue;
                 }
+                // A tab the operator has hidden (its right-click menu) is not on
+                // the strip either — unless it is the one being looked at, which
+                // is how it is reached from Settings → Radio.
+                if self.hidden.contains(&tab.id) && !shown.contains(&tab.id) {
+                    continue;
+                }
                 let side = self.pane_side.get(&tab.id).copied().unwrap_or_default();
                 let own = shown.get(pane) == Some(&tab.id);
                 if split && !own {
@@ -1184,6 +1248,21 @@ impl MultiApp {
                                 actions.push(StripAction::Side { id, side: s });
                                 ui.close();
                             }
+                        }
+                        // Off the strip altogether; Settings → Radio puts it back.
+                        ui.separator();
+                        let can = self.can_hide(id);
+                        let hide = ui
+                            .add_enabled_ui(can, |ui| ui.selectable_label(false, tr!("multi-hide-tab")))
+                            .inner;
+                        let hide = if can {
+                            hide.on_hover_text(tr!("multi-hide-tab-hint"))
+                        } else {
+                            hide.on_disabled_hover_text(tr!("multi-hide-tab-last"))
+                        };
+                        if hide.clicked() {
+                            actions.push(StripAction::Hide { id, hidden: true });
+                            ui.close();
                         }
                     });
                 }

@@ -9055,6 +9055,11 @@ multi-pane-side = Offer this tab in a split on
 multi-pane-left = Left pane only
 multi-pane-right = Right pane only
 multi-pane-any = Both panes
+multi-hide-tab = Hide this tab
+multi-hide-tab-hint = Take this radio's tab off the strip. The radio is left exactly as it is, on or off, every setting kept. Settings → Radio still lists it, with a HIDDEN chip that puts the tab back.
+multi-hide-tab-last = The last tab on the strip cannot be hidden.
+settings-radio-hidden-tab = HIDDEN
+settings-radio-hidden-tab-hint = This radio's tab is hidden from the main window's strip. Click to put it back.
 tx-off-band = TRANSMIT FORBIDDEN — { $freq } MHz ({ $band }) is not a validated transmit band. Tick and validate it in Settings → Radio → Transmit bands.
 
 tx-off-unconfirmed = TRANSMIT FORBIDDEN — the transmit bands of this radio are not validated yet. Check them and confirm in Settings → Radio → Transmit bands.

@@ -1213,6 +1213,13 @@ pub struct RadioSlot {
     /// menu. Left out of the file while it is the default.
     #[serde(default, skip_serializing_if = "PaneSide::is_any")]
     pub pane: PaneSide,
+    /// Kept off the main window's tab strip. The radio itself is left exactly
+    /// as it is — switched on or off, every setting kept — only its tab is not
+    /// offered, until it is put back from Settings → Radio. Set from the tab's
+    /// right-click menu (SP9TKN, 2026-11-16: "I want the tab to disappear from
+    /// the strip"). Left out of the file while false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
 }
 
 /// Where a radio's tab is offered in a split view (see [`RadioSlot::pane`]).
@@ -1247,6 +1254,20 @@ pub fn set_radio_pane(id: u32, pane: PaneSide) -> Result<(), ConfigError> {
 /// about is on.
 fn yes() -> bool {
     true
+}
+
+/// `skip_serializing_if` for [`RadioSlot::hidden`].
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Record whether radio `id`'s tab is kept off the strip.
+pub fn set_radio_hidden(id: u32, hidden: bool) -> Result<(), ConfigError> {
+    let mut roster = load_radios();
+    if let Some(slot) = roster.radios.iter_mut().find(|r| r.id == id) {
+        slot.hidden = hidden;
+    }
+    save_radios(&roster)
 }
 
 /// The station's radio roster (`radios.json`). A missing file means what every
@@ -1284,7 +1305,13 @@ pub struct RadiosFile {
 impl Default for RadiosFile {
     fn default() -> Self {
         RadiosFile {
-            radios: vec![RadioSlot { id: 0, name: String::new(), enabled: true, pane: PaneSide::Any }],
+            radios: vec![RadioSlot {
+                id: 0,
+                name: String::new(),
+                enabled: true,
+                pane: PaneSide::Any,
+                hidden: false,
+            }],
             next_id: 1,
             order: Vec::new(),
             panes: Vec::new(),
@@ -1366,7 +1393,8 @@ pub fn create_radio(name: &str) -> Result<RadioSlot, ConfigError> {
     // An empty name is the default, not a placeholder to fill: it means the
     // tab names itself after whatever interface the radio ends up configured
     // as (see [`RadioSlot::name`]).
-    let slot = RadioSlot { id, name: name.to_string(), enabled: true, pane: PaneSide::Any };
+    let slot =
+        RadioSlot { id, name: name.to_string(), enabled: true, pane: PaneSide::Any, hidden: false };
     let store = Store::radio(id);
     // Seed with *no* interface: the defaults would open the first device
     // found, which is whatever the station's first radio already holds.
@@ -5240,7 +5268,16 @@ mod tests {
         // there (whose default is enabled — a guaranteed port collision on any
         // radio but the first).
         let roster = load_radios();
-        assert_eq!(roster.radios, vec![RadioSlot { id: 0, name: String::new(), enabled: true, pane: PaneSide::Any }]);
+        assert_eq!(
+            roster.radios,
+            vec![RadioSlot {
+                id: 0,
+                name: String::new(),
+                enabled: true,
+                pane: PaneSide::Any,
+                hidden: false
+            }]
+        );
         assert_eq!(roster.next_id, 1);
         let slot = create_radio("").unwrap();
         assert_eq!(slot.id, 1);
@@ -5280,7 +5317,16 @@ mod tests {
         fs::write(root.join("radios.json"), r#"{"radios":[{"id":0,"name":"Shack"}],"next_id":1}"#)
             .unwrap();
         let legacy = load_radios();
-        assert_eq!(legacy.radios, vec![RadioSlot { id: 0, name: "Shack".into(), enabled: true, pane: PaneSide::Any }]);
+        assert_eq!(
+            legacy.radios,
+            vec![RadioSlot {
+                id: 0,
+                name: "Shack".into(),
+                enabled: true,
+                pane: PaneSide::Any,
+                hidden: false
+            }]
+        );
         assert!(legacy.is_enabled(7), "a radio the roster never heard of is not switched off");
         save_radios(&roster).unwrap();
 
@@ -5682,5 +5728,27 @@ mod own_list_import {
     fn an_imported_row_is_tagged_as_the_listeners_own() {
         let rows = parse_own_list("BBC 15400\n");
         assert_eq!(rows[0].source, sdroxide_types::ScheduleSource::User);
+    }
+}
+
+#[cfg(test)]
+mod radio_slot_hidden_tests {
+    use super::RadioSlot;
+
+    /// A roster written before the field existed reads as not hidden, a tab
+    /// that is not hidden adds nothing to the file, and a hidden one survives
+    /// being written and read back (SP9TKN, 2026-11-16).
+    #[test]
+    fn a_hidden_tab_is_kept_in_the_roster_and_old_files_read_unhidden() {
+        let old: RadioSlot =
+            serde_json::from_str(r#"{"id":4,"name":"ic7100","enabled":false,"pane":"left"}"#).unwrap();
+        assert!(!old.hidden);
+        assert!(!serde_json::to_string(&old).unwrap().contains("hidden"));
+        let mut slot = old.clone();
+        slot.hidden = true;
+        let text = serde_json::to_string(&slot).unwrap();
+        assert!(text.contains("\"hidden\":true"), "{text}");
+        let back: RadioSlot = serde_json::from_str(&text).unwrap();
+        assert!(back.hidden && !back.enabled && back.id == 4);
     }
 }
