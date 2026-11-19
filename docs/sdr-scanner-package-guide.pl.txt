@@ -1,0 +1,408 @@
+﻿SKANER SDR – nasłuch 2 m i 70 cm na komputerze, panelu CYD i telefonie
+=======================================================================
+
+Wersja paczki: 2 listopada 2026.
+
+Co dostajesz:
+  • SDR Oxide – program odbiorczy na Windows z naszymi poprawkami: dwa radia
+    (SDR 2M i SDR 70CM) skanują naraz przemienniki SP6–SP9 i kanały simplex,
+    głos cyfrowy (DMR, C4FM, D-STAR, NXDN, dPMR) dekoduje się sam, a głośność
+    korespondentów jest wyrównana.
+  • Panel CYD – mały ekran dotykowy na WiFi. Pokazuje, kto nadaje (znak,
+    częstotliwość, sygnał), ma przyciski START / STOP / MUTE / NEXT, a w
+    wolnej chwili jest „lusterkiem” ekranu komputera.
+  • Stronę www skanera – to samo i więcej w przeglądarce komputera albo
+    telefonu: kanały, głośność, blokada szumów, widmo, odsłuch na telefonie.
+
+
+CO TRZEBA MIEĆ
+--------------
+
+  • Komputer z Windows 10 albo 11, 64-bit.
+  • Jeden albo dwa odbiorniki RTL-SDR (sprawdzone na RTL-SDR Blog V4).
+    Dwa = 2 m i 70 cm słychać naraz. Jeden = skanuje oba pasma na zmianę.
+    Do każdego antena na swoje pasmo.
+  • Panel CYD: płytka ESP32-2432S028R („Cheap Yellow Display”, ekran 2,8")
+    i kabel USB z liniami danych (nie sam „do ładowania”).
+  • Sieć WiFi 2,4 GHz w domu (panel nie obsługuje 5 GHz). Komputer, panel
+    i telefon muszą być w tej samej sieci.
+  • Głośniki albo słuchawki w komputerze.
+
+Panel i telefon są dodatkami – sam SDR Oxide z odbiornikami działa też bez nich.
+
+
+CO JEST W PACZCE
+----------------
+
+  1-sterownik-odbiornikow-ZADIG.cmd   krok 2: sterownik USB dla odbiorników
+  2-ustaw-numer-odbiornika.cmd        krok 3: numery odbiorników (tylko przy dwóch)
+  3-zainstaluj-ustawienia-oxide.cmd   krok 4: ustawienia Oxide i skróty na pulpicie
+  4-wgraj-firmware-do-CYD.cmd         krok 6: program dla panelu CYD
+  5-WLACZ-USLUGE.cmd                  krok 7: serwer panelu i strony www
+  WYLACZ-USLUGE.cmd                   wyłącza serwer i jego autostart
+
+  oxide\          SDR Oxide (sdroxide.exe) i jego ustawienia startowe
+  serwer\         serwer panelu i strony www (nie trzeba instalować .NET)
+  firmware\       gotowy program dla panelu w dwóch wariantach + esptool
+  rtl-sdr\        Zadig (sterownik) i biblioteka do numerów odbiorników
+  dodatki\        lusterko jako drugi monitor, zapora – opcjonalne
+  skrypty\        skrypty, które wywołują pliki .cmd
+  dokumentacja\   opis techniczny
+  zrodla\         kod źródłowy (serwer, firmware, poprawki do Oxide)
+  licencje\       teksty licencji
+
+
+INSTALACJA
+----------
+
+Krok 1 – Skopiuj paczkę na dysk
+  1. Jeśli dostałeś plik ZIP: kliknij go prawym przyciskiem → Właściwości →
+     zaznacz „Odblokuj” na dole → OK. (Inaczej Windows będzie straszył
+     przy każdym pliku.)
+  2. Rozpakuj do stałego miejsca, najlepiej C:\Skaner-SDR. Nie zostawiaj
+     w „Pobranych” – serwer i skróty zapamiętają to miejsce.
+  3. Gdy Windows pokaże „System Windows ochronił ten komputer”: kliknij
+     „Więcej informacji” → „Uruchom mimo to”.
+
+Krok 2 – Sterownik odbiorników (raz na każdy odbiornik)
+  Windows sam instaluje dla RTL-SDR sterownik telewizyjny, z którym SDR Oxide
+  nie działa. Trzeba go podmienić na WinUSB:
+  1. Podłącz odbiornik (albo oba) do USB.
+  2. Uruchom  1-sterownik-odbiornikow-ZADIG.cmd  i potwierdź okno
+     administratora.
+  3. W Zadig: menu Options → zaznacz „List All Devices”.
+  4. Z listy wybierz  „Bulk-In, Interface (Interface 0)”.
+     (Przy dwóch odbiornikach są dwie takie pozycje – zrób kolejno obie.)
+  5. Po prawej stronie strzałki musi być  WinUSB. Kliknij „Replace Driver”
+     (albo „Install Driver”) i poczekaj na komunikat o sukcesie.
+  Uwaga: nie wybieraj innych urządzeń z listy (klawiatura, mysz, dysk)!
+
+Krok 3 – Numery odbiorników (TYLKO gdy masz DWA odbiorniki)
+  Oba odbiorniki mają z fabryki ten sam numer seryjny, więc Oxide nie wie,
+  który jest od 2 m, a który od 70 cm. Skrypt nada im różne numery:
+  1. Zamknij SDR Oxide, jeśli działa.
+  2. Podłącz TYLKO odbiornik z anteną na 2 m.
+  3. Uruchom  2-ustaw-numer-odbiornika.cmd, wybierz  1 (SDR 2M).
+  4. Wyjmij go z USB.
+  5. Podłącz TYLKO odbiornik z anteną na 70 cm, uruchom skrypt jeszcze raz
+     i wybierz  2 (SDR 70CM).
+  6. Podłącz oba. Od teraz możesz je wkładać do dowolnych gniazd USB.
+  Skrypt robi kopię pamięci odbiornika (plik eeprom-...bin w folderze
+  skrypty) – na wszelki wypadek, nie usuwaj jej.
+  Przy JEDNYM odbiorniku pomiń ten krok.
+
+Krok 4 – Ustawienia SDR Oxide
+  1. Uruchom  3-zainstaluj-ustawienia-oxide.cmd.
+  2. Wybierz  2 (dwa odbiorniki) albo  1 (jeden odbiornik).
+  Skrypt wgrywa: dwa radia (albo jedno dla obu pasm), 656 kanałów
+  (przemienniki SP6–SP9, simplex 2 m i 70 cm, PMR, CB),
+  listy skanowania „Skan 2m” i „Skan 70cm”, blokady szumów i korektor barwy.
+  Jeśli miałeś już ustawienia Oxide, ich kopia zostaje obok
+  (%APPDATA%\sdroxide\sdroxide\config-kopia-...).
+  Na pulpicie pojawią się skróty  „SDR Oxide”  i  „Skaner SDR - strona”.
+
+Krok 5 – Pierwsze uruchomienie SDR Oxide
+  1. Uruchom skrót  „SDR Oxide”  z pulpitu.
+  2. Jeśli Windows zapyta o dostęp do sieci dla sdroxide – możesz odmówić,
+     do skanera nie jest potrzebny.
+  3. Powinny być widoczne dwie zakładki/panele: SDR 2M i SDR 70CM, każdy
+     ze swoim wodospadem. (Gdy działa serwer z kroku 7, sam ustawia je obok
+     siebie kilka sekund po starcie.)
+  4. Sprawdź, czy słychać szum po otwarciu blokady szumów i czy na
+     wodospadzie widać sygnały. Jeśli stacje są lekko obok środka kanału,
+     ustaw korektę częstotliwości (PPM) odbiornika w ustawieniach radia.
+  Program sam uruchamia się po polsku, gdy Windows jest po polsku (język
+  zmienia się w Ustawienia → karta Język / Language). Angielskie nazwy są
+  w tej instrukcji w nawiasach. Wyrównywanie głośności korespondentów jest
+  już włączone: Ustawienia (Settings) → Audio → „Wyrównuj głosy”
+  („Level the voices”).
+
+Krok 6 – Panel CYD (raz)
+  Wgranie programu:
+  1. Podłącz panel do komputera kablem USB.
+  2. Uruchom  4-wgraj-firmware-do-CYD.cmd.
+  3. Wybierz wariant wyświetlacza:
+       1 = ILI9341 – większość płytek. Wybierz to, jeśli nie wiesz.
+       2 = ST7789  – nowsze płytki „v3”. Wybierz, gdy po wgraniu 1 kolory są
+                     odwrócone albo obraz przesunięty.
+  4. Wgrywanie trwa ok. 30 s. Gdy się nie zaczyna („Connecting...” i błąd):
+     przytrzymaj przycisk BOOT na płytce, uruchom skrypt jeszcze raz i puść
+     BOOT, gdy pojawi się „Connecting...”.
+  WiFi panelu:
+  1. Po wgraniu panel wystawi własną sieć WiFi  CYD-Monitor-Setup.
+  2. Połącz się z nią telefonem i otwórz  http://192.168.4.1
+  3. Wpisz nazwę i hasło swojej sieci WiFi. Pole „IP serwera” zostaw puste –
+     panel sam znajdzie komputer.
+  4. Zapisz. Panel uruchomi się ponownie i przez chwilę pokaże swój adres IP
+     – zapisz go sobie (strona ustawień panelu).
+  Od teraz panel może być zasilany z dowolnej ładowarki USB, nie musi być
+  przy komputerze.
+
+Krok 7 – Serwer panelu i strony www
+  1. Uruchom  5-WLACZ-USLUGE.cmd  i potwierdź okno administratora.
+  2. Serwer działa w tle, bez okna, i startuje sam po każdym włączeniu
+     komputera. Skrypt otwiera też zaporę Windows dla sieci domowej.
+  3. Panel połączy się sam w ciągu kilku sekund – pokaże obraz komputera.
+  Gotowe.
+
+
+OBSŁUGA – PANEL CYD
+-------------------
+
+Panel ma dwa ekrany:
+  • LUSTERKO – pomniejszony ekran komputera. Przeciągnięcie palcem przesuwa
+    widok, przytrzymanie palca (ok. 0,7 s) powiększa: 1× → 2× → 4× → 1×.
+  • SKANER – dwa pola, u góry SDR 2M, niżej SDR 70CM: znak stacji (duży),
+    częstotliwość (czerwona), sygnał w dBm (zielony). Gdy nikt nie nadaje:
+    SKANUJE z przesuwającym się paskiem; gdy skaner stoi: kanał na szaro.
+
+Przełączanie: PODWÓJNE stuknięcie zmienia lusterko ↔ skaner. Gdy ktoś
+zaczyna nadawać, ekran skanera pojawia się sam i znika ok. 1 s po końcu
+transmisji.
+
+Na ekranie skanera:
+  • START  – włącza skanowanie na obu radiach. Gdy SDR Oxide jest zamknięty,
+             pierwszy START go uruchamia, następny włącza skanowanie.
+  • STOP   – zatrzymuje skanowanie. Drugi STOP, gdy oba stoją, zamyka Oxide.
+  • MUTE   – wycisza w Windows całą kartę dźwiękową (drugi raz – włącza).
+  • NEXT   – pomija bieżącą transmisję i skanuje dalej (gdy skaner stał,
+             rusza i od razu przechodzi dalej).
+  • Pojedyncze stuknięcie w pole radia – wycisza/włącza tylko to radio
+    (ciemnoczerwone tło = wyciszone).
+
+Ustawienia panelu: w przeglądarce  http://<adres IP panelu>  (komputer albo
+telefon w tej samej sieci). Jasność, kontrast, obrót ekranu o 180°, zmiana
+WiFi, a na samej górze przycisk  „Skaner SDRoxide”  – otwiera stronę www
+skanera.
+  Jeśli na ekranie skanera przyciski na dole reagują dopiero na dotyk u góry
+  ekranu (albo odwrotnie), zmień tam opcję „Odwróć dotyk skanera”.
+
+
+OBSŁUGA – STRONA WWW SKANERA
+----------------------------
+
+Adres:
+  • na komputerze:  skrót „Skaner SDR - strona”, czyli  http://localhost:7793
+  • na telefonie:   http://<adres IP komputera>:7793  – najprościej przez
+                    przycisk „Skaner SDRoxide” na stronie ustawień panelu.
+                    Dodaj ją do ekranu głównego telefonu (menu przeglądarki).
+
+Górny pasek:
+  Ekran CYD:  Lustro / Skaner     – co ma pokazywać panel
+  Oxide:      Pokaż 2 m / Pokaż 70 cm / Schowaj / Uruchom (Zamknij)
+  Dźwięk:     Cichy dom     – wycisza tylko Oxide w Windows: w domu cisza,
+                              reszta komputera gra
+              Słuchaj tutaj – dźwięk skanera w tej przeglądarce (na telefonie
+                              także w tle i przy zgaszonym ekranie)
+              MUTE karta    – wycisza całą kartę dźwiękową komputera
+              Każdy z tych trzech działa osobno, nie wpływa na pozostałe.
+  Okienko:    na telefonie włącza pływające okienko z obu radiami: pojawia
+              się po wyjściu z przeglądarki (przycisk Home), znika po
+              powrocie. Strona przechodzi wtedy na pełny ekran – inaczej
+              Chrome nie pozwala. Drugie dotknięcie wyłącza.
+  Widmo:      widmo i wodospad pod każdym radiem (włącz/wyłącz).
+
+Każde radio:
+  • START / STOP / NEXT – jak na panelu, ale tylko dla tego radia;
+    ◀ ▶ – poprzedni / następny kanał.
+  • Pole MHz + Ustaw – przestrojenie na wpisaną częstotliwość.
+  • Krok (lista) i  − +  – przestrajanie; przytrzymanie przycisku przestraja
+    dalej.
+  • VOL – głośność radia;  Dźwięk – wycisza samo to radio.
+  • SQL – blokada szumów. Skaner zatrzymuje się na sygnałach powyżej niej.
+  • BW  – szerokość filtra (do następnego ruszenia skanera).
+  • Widmo: Podłoga i Rozpiętość (albo Auto), szerokość widoku: całe okno,
+    1/2, 1/4. Jasny pas na widmie = szerokość filtra.
+  • Kafelki kanałów: lista „Lista skanera”, „Wszystkie kanały” albo jeden
+    folder. Stuknięcie w kafelek  przestraja radio na ten kanał  i  dodaje
+    go do skanowania albo z niego wyjmuje. Przygaszony kafelek = pomijany
+    przy skanowaniu. Niebieska ramka = kanał, na którym radio stoi; zielony
+    = ostatnio słyszany.
+
+Dostęp spoza domu: strona nie ma hasła, więc NIE przekierowuj portu na
+routerze. Z zewnątrz najbezpieczniej przez Tailscale (darmowa sieć VPN):
+zainstaluj go na komputerze i telefonie, wtedy strona działa pod adresem
+komputera w Tailscale z końcówką :7793.
+
+
+OBSŁUGA – SDR OXIDE (najważniejsze)
+-----------------------------------
+
+  • Skanowanie najprościej włączać przyciskiem START na panelu albo stronie.
+    W samym Oxide okno skanera otwiera przycisk SKAN (SCAN) w panelu radia; tryb
+    PAM (MEM) skanuje pamięci z folderu „Skan 2m” albo „Skan 70cm”.
+  • Kanał na stałe z listy wyjmuje POMIŃ (SKIP) w oknie skanera albo stuknięcie
+    kafelka na stronie www.
+  • Głos cyfrowy dekoduje się sam. Rozmowy szyfrowane pozostają ciche –
+    tak ma być.
+  • Oxide można zminimalizować, gra dalej. Panel i strona działają, dopóki
+    Oxide jest uruchomiony (START na panelu sam go uruchamia).
+  • Pamięci można edytować w Oxide (okno Pamięci / Memories); strona i panel same widzą
+    zmiany.
+
+
+JEDEN ODBIORNIK ZAMIAST DWÓCH
+-----------------------------
+
+Przy wyborze „1” w kroku 4 jest jedno radio „SDR 2M+70CM”, które skanuje
+obie listy na zmianę: słychać jedną częstotliwość naraz, ale nic z list nie
+umyka. Na stronie www widać wtedy jedno radio; na panelu dolne pole pokazuje
+„RADIO WYLACZONE”. Numer seryjny odbiornika jest wtedy obojętny (krok 3
+pomijasz).
+Dokupisz drugi odbiornik – wykonaj kroki 2 i 3, a potem krok 4 z wyborem „2”.
+
+
+BUFOR IQ – COFANIE SIĘ W CZASIE
+-------------------------------
+
+Oxide może zapisywać na dysk wszystko, co odbiera odbiornik (surowe IQ,
+bez strat), i odtwarzać dowolną chwilę z ostatnich 12–96 godzin, jakby
+działo się na żywo: wodospad, dźwięk i dekodery DMR/C4FM. Częstotliwość
+przy odtwarzaniu skacze tak, jak skakał wtedy skaner. Domyślnie bufor jest
+WYŁĄCZONY.
+
+Włączenie (osobno dla każdego odbiornika):
+  1. Kliknij kartę odbiornika (np. „SDR 2M”), potem zębatkę (Ustawienia / Settings).
+  2. Zakładka Audio, na samym dole sekcja „Bufor I/Q (przesunięcie w czasie)”
+     („I/Q buffer (time shift)”).
+  3. Zaznacz „Prowadź bufor I/Q tego odbiornika” („Keep this receiver's I/Q
+     buffer”).
+  4. WYBIERZ… (CHOOSE…) – wybierz folder na ZWYKŁYM DYSKU TALERZOWYM (HDD). Zapis trwa
+     całą dobę i zużywa dyski SSD; Oxide ostrzega na czerwono, gdy folder
+     jest na SSD albo na dysku systemowym.
+  5. Przechowuj (Keep) – ile godzin trzymać (12–96, co 12). Starsze nagrania kasują się same.
+  6. Nagrywaj (Record) – CIĄGLE / CONTINUOUS (wszystko) albo TRANSMISJE (SQL)
+     (tylko gdy jest otwarta blokada szumów, plus 3 s przed i 2 s po).
+  Miejsce: przy 250 kHz jeden odbiornik zajmuje zwykle 10–25 GB na dobę
+  (zależy od sygnału); Oxide pokazuje szacunek pod ustawieniami.
+  7. Dwa pola pod spodem chowają z listy i osi czasu puste transmisje (nagranie
+     zostaje, odznaczenie pokazuje je z powrotem):
+     „Ukryj transmisje cyfrowe bez mowy” – DMR/C4FM itp., w których
+       dekoder nie usłyszał mowy (paczki danych, sygnalizacja),
+     „Ukryj transmisje FM i AM bez mowy” – analogowe bez głosu
+       (sama nośna, „pyknięcie”, szum, ton). Mowa krótsza niż ok. sekunda może
+       zostać uznana za brak głosu.
+
+Odtwarzanie (osobna karta, odbiorniki dalej skanują i nagrywają):
+  1. Kliknij „+” na końcu rzędu kart. Najpierw zrób kartę bufora 2 m, potem
+     (jeśli masz dwa odbiorniki) 70 cm.
+  2. W nowej karcie: zębatka → Radio → interfejs
+     „Odtwarzanie bufora I/Q (przesunięcie czasu)” („I/Q buffer playback
+     (time shift)”), w polu „Bufor z” („Buffer of”) wybierz odbiornik,
+     kliknij „Zastosuj / połącz ponownie” („Apply / reconnect”).
+  3. W tej samej karcie: zębatka → Serwery (Servers):
+     – „Wbudowany serwer TCI” („Built-in TCI server”): port 50003 dla bufora 2 m, 50004 dla 70 cm
+       (50001 i 50002 są zajęte przez odbiorniki),
+     – rigctld: włącz, port 4534 dla bufora 2 m, 4535 dla 70 cm.
+     Z tymi numerami bufor działa też na stronie www skanera (niżej).
+  4. Nad wodospadem jest pasek ⏪ BUFOR I/Q (I/Q BUFFER): oś czasu z zaznaczonymi
+     transmisjami (kliknij albo przeciągnij; CAŁOŚĆ (WHOLE) / 1 h / 10 min / 2 min –
+     ile osi widać), ⏮ / ⏭ poprzednia / następna transmisja, −1 min, −10 s,
+     +10 s, +1 min, NA ŻYWO / LIVE (powrót do bieżącego), TRANSMISJE – lista
+     transmisji z osi. Kliknięcie na osi przewija listę do tej godziny;
+     ramka na liście pokazuje transmisję w miejscu kreski na osi.
+  Karta odtwarzacza nie skanuje. Gdy patrzysz na bufor, wycisz odbiornik
+  na żywo (🔊 na jego karcie), bo inaczej słychać obie wersje z echem.
+
+Bufor na stronie www skanera: na karcie odbiornika nad widmem jest pasek
+„⏪ BUFOR I/Q ▸”. Kliknięcie go rozwija: Oxide sam włącza kartę odtwarzacza,
+strona gra bufor (dźwięk na żywo milknie na ten czas), wodospad karty pokazuje
+bufor, jest oś czasu i lista jak w Oxide. Głośnik w Oxide jest wtedy wyciszony
+dla karty bufora, żeby nie było słychać dwa razy. Zwinięcie paska albo
+zamknięcie strony wyłącza odtwarzacz. Działa tylko, gdy karty odtwarzacza są
+ustawione jak w punkcie 3 powyżej – inaczej pasek stoi na „uruchamiam
+odtwarzacz…”.
+
+Dwa panele obok siebie: prawy klik na karcie → „Left pane only”,
+„Right pane only” albo „Both panes” – decyduje, nad którym panelem ta karta
+jest do kliknięcia (np. 2 m i jego bufor po lewej, 70 cm po prawej).
+
+
+ROZWIĄZYWANIE PROBLEMÓW
+-----------------------
+
+Oxide nie widzi odbiornika / „device not found”
+  → Sterownik: krok 2 (Zadig, WinUSB, „Interface 0”).
+  → Inny program SDR (SDR#, SDR++ itp.) trzyma odbiornik – zamknij go.
+  → Przy dwóch odbiornikach: czy mają numery z kroku 3? Bez tego jedno
+    radio nie wstanie.
+
+Radia są zamienione (na SDR 2M słychać 70 cm)
+  → Anteny są podłączone odwrotnie niż numery – zamień kable antenowe albo
+    nadaj numery jeszcze raz (krok 3).
+
+Panel ma WiFi, ale nie pokazuje obrazu
+  → Uruchom ponownie  5-WLACZ-USLUGE.cmd  (gdy serwer działa, powie to).
+  → Komputer i panel w tej samej sieci? Sieć „dla gości” w routerze często
+    blokuje urządzenia między sobą.
+  → Obejście: na stronie ustawień panelu wpisz ręcznie IP komputera w polu
+    „IP serwera”.
+
+Panel pokazuje „OXIDE WYLACZONY”
+  → SDR Oxide jest zamknięty – naciśnij START na panelu albo uruchom skrót.
+Panel pokazuje „BRAK SERWERA”
+  → Serwer nie działa albo panel go nie widzi – patrz wyżej.
+
+Strona www na telefonie się nie otwiera
+  → Adres IP komputera: w Windows  Ustawienia → Sieć → Właściwości  albo
+    polecenie  ipconfig. Telefon musi być w tej samej sieci WiFi.
+  → Zapora: uruchom  dodatki\otworz-zapore.cmd.
+
+„Słuchaj tutaj” nie gra na telefonie
+  → Stuknij przycisk jeszcze raz (telefon wymaga dotknięcia, żeby zacząć
+    grać) i sprawdź głośność multimediów w telefonie.
+
+Odwrócone kolory albo przesunięty obraz na panelu
+  → Wgraj firmware w wariancie 2 (ST7789).
+
+Panel „iskrzy” albo ma przekłamane piksele
+  → Ten egzemplarz nie wytrzymuje szybkiego zegara wyświetlacza; firmware
+    trzeba skompilować ze źródeł z niższym zegarem (zrodla\cyd-monitor,
+    skrypt scripts\build-firmware.ps1 -SpiHz 65000000).
+
+„Nieznane urządzenie USB” przy podłączaniu panelu
+  → Kabel bez linii danych, luźne gniazdo albo hub USB – inny kabel i port
+    bezpośrednio w komputerze.
+
+Gdzie są logi
+  %LOCALAPPDATA%\cyd-monitor\log.txt            serwer panelu i strony
+  %LOCALAPPDATA%\cyd-monitor\oxide.log          Oxide uruchomiony z panelu
+  %LOCALAPPDATA%\cyd-monitor\cyd-watchdog.log   autostart serwera
+  (wpisz to w pasku adresu Eksploratora)
+
+
+ODINSTALOWANIE
+--------------
+
+  1. Uruchom  WYLACZ-USLUGE.cmd.
+  2. Usuń folder paczki, folder %LOCALAPPDATA%\cyd-monitor, a jeśli nie
+     chcesz zachować ustawień Oxide – także %APPDATA%\sdroxide.
+  3. Skróty z pulpitu: „SDR Oxide”, „Skaner SDR - strona”.
+  4. Reguły zapory: „Zapora Windows Defender z zabezpieczeniami
+     zaawansowanymi” → Reguły przychodzące → usuń „CYD Monitor (TCP)”
+     i „CYD Monitor (UDP)”.
+
+
+DLA ZAAWANSOWANYCH
+------------------
+
+Porty: 7793 TCP – strona www; 7788 TCP, 7787 i 7789/7790 UDP – panel;
+4532 i 4533 – rigctld obu radiów w Oxide (tylko na tym komputerze);
+50001 i 50002 – TCI obu radiów (widmo i dźwięk dla strony).
+Lusterko jako osobny drugi monitor: dodatki\zainstaluj-wirtualny-monitor.cmd,
+potem dodatki\ustaw-tryb-ekranu.cmd → 2.
+Szczegóły techniczne: dokumentacja\CYD-MONITOR.md.
+
+
+LICENCJE I ŹRÓDŁA
+-----------------
+
+SDR Oxide Brown – GNU GPL v3 (licencje\GPL-3.0.txt). Program w paczce to
+oryginał z https://github.com/madmedicnl/sdroxide-brown z naszymi poprawkami;
+kod poprawek i opis budowy: zrodla\oxide-zmiany\CZYTAJ.txt. Zawiera dekoder
+DSDcc (GPL v3) i mbelib – kodeki AMBE/IMBE mogą być w niektórych krajach
+objęte patentami; paczka jest do prywatnego nasłuchu.
+Zadig – GPL v3. Biblioteka rtlsdr – GPL v2 (licencje\GPL-2.0.txt), libusb –
+LGPL 2.1 (licencje\LGPL-2.1.txt). esptool – GPL v2. LovyanGFX – FreeBSD,
+Vortice – MIT, arduino-cli – GPL v3 (zrodla\arduino-cli-LICENSE.txt).
+Serwer i firmware panelu: kod w zrodla\cyd-monitor.
