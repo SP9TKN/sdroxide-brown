@@ -54,6 +54,24 @@ const KNOWN_FORGET: usize = 10 * RATE_HZ as usize;
 /// The known channels, next to `dsd-log.txt`: one `<Hz> <unix seconds>` a line.
 const KNOWN_FILE: &str = "dsd-known.txt";
 
+/// How much decoded speech makes a digital carrier one "with voice" in the buffer's list, when the
+/// decoder has not read who is talking (that alone makes it one): half a second of 20 ms frames
+/// with sound in them. One loud sample used to be enough, so a two-second
+/// data burst the vocoder turned a frame or two of into noise was listed as a call, and the option
+/// that hides transmissions without speech left it on screen (SP9TKN, 2026-11-20: short DMR
+/// transmissions without voice still in the buffer).
+const VOICE_MIN_MS: usize = 500;
+/// One 20 ms frame of the decoder's audio, which comes back at [`RATE_HZ`].
+const VOICE_FRAME: usize = RATE_HZ as usize / 50;
+
+/// Milliseconds of decoded audio in `s` that have sound in them, frame by frame.
+fn voiced_ms(s: &[i16]) -> usize {
+    s.chunks(VOICE_FRAME)
+        .filter(|f| f.iter().any(|v| v.unsigned_abs() > 300))
+        .map(|f| f.len() * 1000 / RATE_HZ as usize)
+        .sum()
+}
+
 fn load_known(dir: &Option<PathBuf>) -> HashMap<u64, SystemTime> {
     let Some(d) = dir else { return HashMap::new() };
     let Ok(text) = std::fs::read_to_string(d.join(KNOWN_FILE)) else { return HashMap::new() };
@@ -298,6 +316,8 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
     // The system this carrier was first proved as. A carrier does not change system, so a
     // later proof of another one (a chance NXDN on a DMR repeater) does not change the label.
     let mut carrier_system: Option<&'static str> = None;
+    // This carrier's decoded speech so far, in milliseconds (see `VOICE_MIN_MS`).
+    let mut voiced = 0usize;
     while let Ok(block) = rx.recv() {
         if shared.forget.swap(false, Ordering::Relaxed) {
             presence = Presence::default();
@@ -330,6 +350,7 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
             shared.carrier_proved.store(false, Ordering::Relaxed);
             shared.carrier_speech.store(false, Ordering::Relaxed);
             carrier_system = None;
+            voiced = 0;
             start_known = known.get(&freq).is_some_and(|t| t.elapsed().is_ok_and(|e| e < KNOWN_FOR));
         } else if !carrier {
             start_known = false;
@@ -404,10 +425,17 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
             log_line(&dir, &format!("{mhz:.4} held through {gap_ms} ms without proof, {ms} ms into the carrier"));
         }
         if digital {
-            // Speech, not the decoder's silence: data and control bursts give none at all.
-            let speech = |s: &[i16]| s.iter().any(|v| v.unsigned_abs() > 300);
-            if proved_here && (speech(&held_a) || speech(&held_b) || speech(&a) || speech(&b)) {
-                shared.carrier_speech.store(true, Ordering::Relaxed);
+            // Speech, not the decoder's silence or a stray frame: data and control bursts give
+            // none at all, and a frame or two of vocoded noise falls short of `VOICE_MIN_MS`.
+            if proved_here {
+                voiced += voiced_ms(&held_a) + voiced_ms(&held_b) + voiced_ms(&a) + voiced_ms(&b);
+                // A call whose parties the decoder read is a call, however little of it came
+                // through as sound: all fifteen real SM GLI calls measured named their talker,
+                // one of them with only a quarter of a second of clear audio; none of forty short
+                // bursts did (2026-11-20).
+                if voiced >= VOICE_MIN_MS || !st.parties.is_empty() {
+                    shared.carrier_speech.store(true, Ordering::Relaxed);
+                }
             }
             if let Ok(mut f) = shared.fifo.lock() {
                 f.push(&held_a, &held_b);
@@ -489,5 +517,26 @@ fn log_line(dir: &Option<PathBuf>, text: &str) {
     let days = secs / 86_400;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d.join("dsd-log.txt")) {
         let _ = writeln!(f, "dzien {days} {h:02}:{m:02}:{s:02} UTC {text}");
+    }
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use super::{RATE_HZ, VOICE_MIN_MS, voiced_ms};
+
+    fn tone(ms: usize, level: i16) -> Vec<i16> {
+        (0..ms * RATE_HZ as usize / 1000).map(|i| if i % 2 == 0 { level } else { -level }).collect()
+    }
+
+    /// A frame or two of noise is not a call; half a second of sound is (SP9TKN, 2026-11-20).
+    #[test]
+    fn half_a_second_of_decoded_sound_makes_a_call_and_a_stray_frame_does_not() {
+        assert_eq!(voiced_ms(&tone(1000, 0)), 0, "the decoder's silence is not speech");
+        assert_eq!(voiced_ms(&tone(1000, 200)), 0, "under the threshold is not speech");
+        let mut one = tone(1000, 0);
+        one[500] = 2000;
+        assert_eq!(voiced_ms(&one), 20, "one loud sample is one frame, not a call");
+        assert!(voiced_ms(&tone(300, 2000)) < VOICE_MIN_MS);
+        assert!(voiced_ms(&tone(600, 2000)) >= VOICE_MIN_MS);
     }
 }
