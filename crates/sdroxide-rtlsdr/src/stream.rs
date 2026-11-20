@@ -234,6 +234,16 @@ fn pump(
                         }
                         break;
                     }
+                    // A refusal reopens the dongle instead (see `REOPEN_GUARD`): the write
+                    // went back through, but the dongle came back holding settings nobody
+                    // asked for, and only a fresh start cleared them.
+                    Err(e) if tries == 1 && reopen_for_refusal(cfg.serial.as_deref()) => {
+                        tracing::warn!(
+                            "RTL-SDR: {e}; reopening the dongle, so nothing a refused write may \
+                             have left behind stays"
+                        );
+                        return Err(Error::Access(format!("reopening after a refused write: {e}")));
+                    }
                     Err(e) if tries >= APPLY_TRIES => {
                         tracing::warn!(
                             "RTL-SDR: {e}; not taken after {tries} tries, again in {} ms",
@@ -346,6 +356,39 @@ const APPLY_RETRY_GAP: Duration = Duration::from_millis(20);
 /// How often a set put aside is tried again, until it goes in.
 const UNAPPLIED_RETRY: Duration = Duration::from_millis(500);
 
+/// A control write the dongle refuses ends the stream, and the engine opens the dongle again
+/// — what the operator's own off/on does. The write itself went back through on a retry, but
+/// one SDR 2M dongle came back from a refused write (2026-11-19 18:11) deaf to everything but
+/// the strongest signals, with the gain still reading what it was set to, until it was switched
+/// off and on half an hour later. A fresh open sets every register again; a retry only sets the
+/// ones that were asked for.
+///
+/// Not twice inside this long for the same dongle: one that refuses again straight after being
+/// reopened goes back to the retries above, rather than being reopened every second.
+const REOPEN_GUARD: Duration = Duration::from_secs(60);
+
+/// When each dongle (by serial, "first" for none) was last reopened for a refusal.
+static LAST_REOPEN: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a refusal on this dongle should reopen it, recording the reopen if so.
+fn reopen_for_refusal(serial: Option<&str>) -> bool {
+    let key = serial.unwrap_or("first");
+    let now = Instant::now();
+    let mut last = LAST_REOPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = last.iter().find(|(s, _)| s == key).map(|(_, t)| *t);
+    if !may_reopen(seen, now) {
+        return false;
+    }
+    last.retain(|(s, _)| s != key);
+    last.push((key.to_string(), now));
+    true
+}
+
+/// The guard on its own: never reopened, or not within [`REOPEN_GUARD`].
+fn may_reopen(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= REOPEN_GUARD)
+}
+
 fn publish_gain(shared: &Arc<Shared>, dev: &Device) {
     let v = dev.effective_gain_db().map(|db| (db * 10.0).round() as i64).unwrap_or(-1);
     shared.effective_gain_tenth_db.store(v, Ordering::Relaxed);
@@ -429,6 +472,20 @@ pub(crate) fn convert(bytes: &[u8], lut: &[f32; 256], carry: &mut Option<u8>, ou
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal reopens the dongle, but not again within the guard: a dongle that refuses
+    /// straight after being reopened is not reopened every second (SP9TKN, 2026-11-19).
+    #[test]
+    fn a_refusal_reopens_the_dongle_but_not_again_straight_away() {
+        let now = Instant::now();
+        assert!(may_reopen(None, now));
+        assert!(!may_reopen(Some(now), now + Duration::from_secs(10)));
+        assert!(may_reopen(Some(now), now + REOPEN_GUARD));
+        // Per dongle: the other one keeps its own clock.
+        assert!(reopen_for_refusal(Some("test-a")));
+        assert!(!reopen_for_refusal(Some("test-a")));
+        assert!(reopen_for_refusal(Some("test-b")));
+    }
 
     fn lut() -> [f32; 256] {
         sample_lut()
