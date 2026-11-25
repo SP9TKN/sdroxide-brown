@@ -10,6 +10,7 @@ mod device;
 pub mod engine;
 mod dsd_link;
 mod dsd_switch;
+mod deaf_watch;
 mod error;
 mod gap_gate;
 mod image_store;

@@ -3777,6 +3777,11 @@ struct Engine {
     timeshift: Option<crate::timeshift::Recorder>,
     timeshift_cfg: sdroxide_types::TimeShiftConfig,
     ts_sent: TsSent,
+    /// The buffer's own decimator, from the device rate to [`timeshift_factor`]
+    /// of it — apart from the view's DEC, which used to switch the buffer off
+    /// at /4 (SP9TKN, 2026-11-25) — and the block it writes into.
+    ts_decim: Option<Decimator>,
+    ts_block: Vec<Complex32>,
     ts_polled: Instant,
     /// An I/Q buffer playback held while nobody looks at it: the screen says
     /// its tab is not on show (`ts_ui_hold`), or the frames published for it
@@ -4072,6 +4077,14 @@ struct Engine {
     /// opened on the channel list's 144.950 MHz: the 2 m radio and the 70 cm
     /// one alike (SP9TKN, 2026-11-25).
     rx_reach: Vec<(f64, f64)>,
+    /// Whether this RTL-SDR has gone deaf without an error (see
+    /// [`crate::deaf_watch`]), when it was last asked, and last reported.
+    deaf: crate::deaf_watch::DeafWatch,
+    deaf_polled: Instant,
+    deaf_reported: Instant,
+    /// Since when the squelch has been open without a break: only half a second
+    /// of it counts as hearing, so a spike at a scanner's retune does not.
+    deaf_open_since: Option<Instant>,
     /// The dial, and the frequency it was stood in for, on the background
     /// attempt now in flight. Set where the attempt is spawned and read where
     /// it answers, because the worker only reports the source it opened — and
@@ -4654,6 +4667,20 @@ const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(10);
 ///
 /// With decimation off this hands the block straight back rather than copying
 /// it into `out`, so the ordinary case pays nothing at all.
+/// The lowest rate the I/Q buffer is taken down to.
+const TS_MIN_RATE_HZ: f64 = 100_000.0;
+
+/// How far the I/Q buffer decimates a device's stream: the deepest power of two
+/// that keeps it at or above [`TS_MIN_RATE_HZ`] — 2 for an RTL-SDR at 250 kS/s,
+/// so 125 kS/s, what the buffer always recorded there.
+fn timeshift_factor(device_rate_hz: f64) -> u32 {
+    let mut f = 1u32;
+    while f < sdroxide_types::MAX_DECIMATION && device_rate_hz / (f * 2) as f64 >= TS_MIN_RATE_HZ {
+        f *= 2;
+    }
+    f
+}
+
 /// Whether `hz` lies inside one of these published receive ranges.
 fn reach_covers(reach: &[(f64, f64)], hz: f64) -> bool {
     hz.is_finite() && hz > 0.0 && reach.iter().any(|&(lo, hi)| hz >= lo && hz <= hi)
@@ -5468,6 +5495,8 @@ fn engine_thread(
         timeshift: None,
         timeshift_cfg: sdroxide_types::TimeShiftConfig::default(),
         ts_sent: TsSent::default(),
+        ts_decim: None,
+        ts_block: Vec::new(),
         ts_polled: Instant::now(),
         ts_ui_hold: false,
         ts_unwatched: false,
@@ -5577,6 +5606,10 @@ fn engine_thread(
         refused_center_hz: seeded_refused_center_hz,
         channel_attempt: 0,
         rx_reach: seeded_rx_reach,
+        deaf: crate::deaf_watch::DeafWatch::new(Instant::now()),
+        deaf_polled: Instant::now(),
+        deaf_reported: Instant::now(),
+        deaf_open_since: None,
         retry_asked_hz: 0.0,
         retry_fell_back_to: None,
         // Both VFOs start on the mode the receiver came up in; the remembered
@@ -5965,6 +5998,7 @@ fn engine_thread(
         // Attach (or re-attach) the configured radio on its own when the
         // front-end is only a stand-in — no trip through Settings.
         engine.poll_reconnect();
+        engine.poll_deaf();
         engine.poll_playback();
         engine.poll_timeshift();
         // A buffer playback whose frames have gone unfetched for a few seconds
@@ -6060,6 +6094,7 @@ fn engine_thread(
                     // Ahead of the blanker and of `decimate`, both of which
                     // destroy what this is looking for. See `AdcMeter`.
                     engine.adc.observe(&buf[..n]);
+                    engine.deaf_observe(&buf[..n]);
                     // Blanking comes first, at the device rate: an impulse is
                     // only an impulse before the anti-alias filter smears it
                     // over a filter length, and after decimation there would be
@@ -6089,6 +6124,8 @@ fn engine_thread(
                             }
                         }
                     }
+                    // The I/Q buffer first, from the raw block at its own rate.
+                    engine.capture_timeshift_raw(&buf[..n]);
                     let iq = decimate(engine.decim.as_mut(), &buf[..n], &mut dbuf);
                     engine.process_block(iq, pool.as_ref());
                     stall.mark("dsp");
@@ -6885,11 +6922,9 @@ impl Engine {
     /// sound card still has a spectrum worth recording, and both of these used
     /// to sit past the early return `EngineConfig` with no audio takes.
     fn capture_iq(&mut self, iq: &[Complex32]) {
-        // The I/Q ring buffer, ahead of everything else here: it is the one
-        // that runs around the clock.
-        if self.timeshift.is_some() {
-            self.feed_timeshift(iq);
-        }
+        // The I/Q ring buffer is not fed from here any more: this block is the
+        // view's, after DEC, and the buffer keeps its own span whatever DEC is
+        // on — see `capture_timeshift_raw`, called on the raw block.
         // The command line's raw stream, read back by `--file`.
         if let Some(w) = self.iq_rec.as_mut() {
             use std::io::Write;
@@ -13055,7 +13090,7 @@ impl Engine {
         if self.caps.driver == "timeshift" {
             return Err("this radio plays a buffer back; it does not keep one");
         }
-        if self.audio_mode || self.state.sample_rate <= 96_000.0 {
+        if self.audio_mode || self.ts_rate() <= 96_000.0 {
             return Err("this radio hands over demodulated audio, so there is no I/Q to keep");
         }
         Ok(())
@@ -13065,6 +13100,7 @@ impl Engine {
     fn restart_timeshift(&mut self) {
         // Dropping the old one lets its thread finish its file on its own.
         self.timeshift = None;
+        self.ts_decim = None;
         crate::timeshift::set_free_space_probe(sdroxide_config::disk::free_space);
         let cfg = self.timeshift_cfg.clone();
         let id = self.store.radio_id();
@@ -13080,7 +13116,7 @@ impl Engine {
                     dir: dir.clone(),
                     keep_us: cfg.hours() as i64 * 3_600_000_000,
                     squelch_mode: cfg.mode == sdroxide_types::TimeShiftMode::Squelch,
-                    rate_hz: self.state.sample_rate.max(1.0) as u32,
+                    rate_hz: self.ts_rate().max(1.0) as u32,
                     radio: id,
                 };
                 match crate::timeshift::Recorder::start(rc, Some(crate::timeshift::lower_thread_priority)) {
@@ -13146,9 +13182,35 @@ impl Engine {
         self.restart_timeshift();
     }
 
+    /// The rate the I/Q buffer records at: the device rate taken down to about
+    /// 125 kS/s ([`timeshift_factor`]), whatever DEC the view is on.
+    fn ts_rate(&self) -> f64 {
+        self.radio_fs / timeshift_factor(self.radio_fs) as f64
+    }
+
+    /// The raw block, as the front end delivered it (after the noise blanker,
+    /// before the view's decimator), down to the buffer's own rate and on to
+    /// the recorder.
+    fn capture_timeshift_raw(&mut self, raw: &[Complex32]) {
+        if self.timeshift.is_none() {
+            return;
+        }
+        let f = timeshift_factor(self.radio_fs);
+        if self.ts_decim.as_ref().is_none_or(|d| d.factor() != f) {
+            self.ts_decim = Some(Decimator::new(f));
+        }
+        let mut block = std::mem::take(&mut self.ts_block);
+        block.clear();
+        if let Some(d) = self.ts_decim.as_mut() {
+            d.process(raw, &mut block);
+        }
+        self.feed_timeshift(&block);
+        self.ts_block = block;
+    }
+
     /// Hand a block to the recorder, with any retune or squelch change first.
     fn feed_timeshift(&mut self, iq: &[Complex32]) {
-        let rate = self.state.sample_rate.max(1.0) as u32;
+        let rate = self.ts_rate().max(1.0) as u32;
         if self.timeshift.as_ref().is_some_and(|r| r.cfg.rate_hz != rate) {
             // The front end changed its rate: a new recorder, new files.
             self.restart_timeshift();
@@ -13164,7 +13226,7 @@ impl Engine {
         // Clamped as `update_tuning` clamps the DDC; the list keeps the dial.
         let doppler = self.sat_rx_doppler_hz();
         let listen = if doppler != 0.0 {
-            let lim = 0.48 * self.state.sample_rate;
+            let lim = 0.48 * self.ts_rate();
             center + (dial - center + doppler).clamp(-lim, lim)
         } else {
             dial
@@ -19667,6 +19729,68 @@ impl Engine {
         }
     }
 
+    /// The raw block for the deaf-dongle watch, and whether the squelch is
+    /// open (the radio hears).
+    fn deaf_observe(&mut self, raw: &[Complex32]) {
+        if self.caps.driver != "rtlsdr" {
+            return;
+        }
+        self.deaf.observe(raw);
+        if self.main.as_ref().is_some_and(|m| m.sq_open) {
+            let now = Instant::now();
+            let since = *self.deaf_open_since.get_or_insert(now);
+            if now.saturating_duration_since(since) >= Duration::from_millis(500) {
+                self.deaf.heard(now);
+            }
+        } else {
+            self.deaf_open_since = None;
+        }
+    }
+
+    /// Once a second: has this RTL-SDR gone deaf without an error? If so it is
+    /// reopened, as Power off and on does by hand (SP9TKN, 2026-11-25: the 2 m
+    /// dongle heard nothing for two and a half hours, with no error anywhere).
+    fn poll_deaf(&mut self) {
+        let now = Instant::now();
+        if now.saturating_duration_since(self.deaf_polled) < Duration::from_secs(1) {
+            return;
+        }
+        self.deaf_polled = now;
+        if self.caps.driver != "rtlsdr"
+            || self.audio_mode
+            || self.source.needs_reopen()
+            || self.reopen.is_none()
+        {
+            // No hardware streaming, or nothing to reopen it with: the clock
+            // starts again once there is.
+            self.deaf.heard(now);
+            return;
+        }
+        let scanning = self.state.scan.running;
+        if now.saturating_duration_since(self.deaf_reported) >= Duration::from_secs(600) {
+            self.deaf_reported = now;
+            info!("deaf watch: {}", self.deaf.report(now, scanning));
+        }
+        let Some(why) = self.deaf.tick(now, self.source.rx_gain_db(), scanning) else {
+            return;
+        };
+        let what = match &why {
+            crate::deaf_watch::Deaf::Silent(d) => {
+                format!("the squelch has not opened for {} min", d.as_secs() / 60)
+            }
+            crate::deaf_watch::Deaf::Collapsed { power_dbfs, baseline_dbfs } => format!(
+                "its own noise fell to {power_dbfs:.1} dBFS from {baseline_dbfs:.1} dBFS"
+            ),
+        };
+        warn!(
+            "deaf watch: {what} — reopening the dongle ({})",
+            self.deaf.report(now, scanning)
+        );
+        self.notice(&format!("The radio seems deaf ({what}) — reopening it"));
+        self.reopen_source();
+        self.deaf.reopened(Instant::now(), &why);
+    }
+
     /// Throw away a background reconnect attempt, standing down whatever it
     /// opened.
     ///
@@ -25513,5 +25637,20 @@ mod decode_feed_tests {
         assert_eq!(&buf[..n], want.as_bytes());
         // An empty address is no feed at all, which is the default.
         assert!(DecodeFeed::new("   ").is_none());
+    }
+}
+
+#[cfg(test)]
+mod ts_rate_tests {
+    use super::timeshift_factor;
+
+    /// The buffer's span does not follow DEC: an RTL-SDR at 250 kS/s is
+    /// recorded at 125 kS/s, a faster front end near that (SP9TKN, 2026-11-25).
+    #[test]
+    fn the_buffer_keeps_about_125_ks_per_second() {
+        assert_eq!(timeshift_factor(250_000.0), 2);
+        assert_eq!(timeshift_factor(2_048_000.0), 16);
+        assert_eq!(timeshift_factor(96_000.0), 1);
+        assert_eq!(timeshift_factor(48_000.0), 1);
     }
 }
