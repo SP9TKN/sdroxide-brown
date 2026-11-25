@@ -467,3 +467,114 @@ fn an_unreachable_channel_does_not_strand_the_station_on_the_next_one() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A dongle that streams until it is pulled out from under the engine, and then
+/// asks to be reopened, as the RTL-SDR source does when its USB endpoint dies.
+struct Pulled {
+    center: f64,
+    gone: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl IqSource for Pulled {
+    fn sample_rate(&self) -> f64 {
+        RATE
+    }
+    fn center_hz(&self) -> f64 {
+        self.center
+    }
+    fn set_center_hz(&mut self, hz: f64) -> Result<()> {
+        self.center = hz;
+        Ok(())
+    }
+    fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
+        let n = buf.len().min(1024);
+        buf[..n].fill(Complex32::new(0.0, 0.0));
+        std::thread::sleep(Duration::from_millis(5));
+        Ok(n)
+    }
+    fn describe(&self) -> String {
+        "the dongle".into()
+    }
+    fn needs_reopen(&self) -> bool {
+        self.gone.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// **A USB reset is a radio not back yet, not a frequency it cannot reach.**
+///
+/// SP9TKN, 2026-11-25: after resetting the USB hub, both RTL-SDRs came back by
+/// themselves within seconds — on 144.950 MHz, the 70 cm receiver included.
+/// The first reconnect attempt found the dongle still re-enumerating and
+/// failed; that failure was recorded as the tuner refusing the dial, and the
+/// next attempt fell back to the station's channel list. A frequency inside
+/// the range the hardware published while it was open cannot be refused by it,
+/// so every attempt must ask for the dial.
+#[test]
+fn a_usb_reset_comes_back_on_the_dial_not_on_the_channel_list() {
+    let _dir = CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner());
+    let root = temp_root("usb-reset");
+    let store = sdroxide_config::Store::radio(0);
+    const DIAL: f64 = 438_900_000.0;
+    const LISTED: f64 = 144_950_000.0;
+    store_channels(&[(QO100, "QO-100"), (LISTED, "2m"), (145_500_000.0, "2m FM")]);
+
+    let asked: Asked = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let factory: ReopenFn = {
+        let asked = Arc::clone(&asked);
+        let calls = Arc::clone(&calls);
+        Box::new(move |center: f64| {
+            asked.lock().unwrap().push(center);
+            // The first attempt lands while the hub is still re-enumerating.
+            if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                return Err("RTL-SDR: no device with serial 00000430 (USB still coming up)".into());
+            }
+            Ok((Box::new(Real { center }) as Box<dyn IqSource>, caps()))
+        })
+    };
+    let cfg = EngineConfig {
+        tx_ham_only: false,
+        remember_session: true,
+        store: store.clone(),
+        reopen: Some(factory),
+        ..Default::default()
+    };
+    let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut h = start_engine(
+        Box::new(Pulled { center: DIAL, gone: Arc::clone(&gone) }),
+        caps(),
+        cfg,
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    // The USB reset.
+    gone.store(true, std::sync::atomic::Ordering::Relaxed);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        if asked.lock().unwrap().len() >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let asks = asked.lock().unwrap().clone();
+    assert!(asks.len() >= 2, "the engine did not retry after the failed attempt: {asks:?}");
+    assert!(
+        asks.iter().all(|&c| (c - DIAL).abs() < 1.0),
+        "after a USB reset every attempt must ask for the dial {DIAL} Hz; it asked {asks:?} \
+         ({LISTED} Hz is the channel list's, where both radios ended up)"
+    );
+
+    // And the dial is still where the operator left it.
+    let thread = h.thread.take();
+    drop(h.cmd_tx);
+    if let Some(t) = thread {
+        let _ = t.join();
+    }
+    let saved = store.load_session();
+    assert!(
+        (saved.freq_hz - DIAL).abs() < 1.0,
+        "the session was written back as {} Hz, not the dial's {DIAL} Hz",
+        saved.freq_hz
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

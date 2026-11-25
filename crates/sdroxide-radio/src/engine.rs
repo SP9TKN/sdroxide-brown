@@ -4063,6 +4063,15 @@ struct Engine {
     /// one unreachable channel, and the station is stuck again. Walking the
     /// list turns that into a few attempts that end somewhere usable.
     channel_attempt: usize,
+    /// What the last front end that really opened said it can receive.
+    ///
+    /// A failed open at a frequency inside it is a radio that is not back yet
+    /// (a dongle re-enumerating after a USB reset), not a tuner refusing the
+    /// frequency — so it must not arm the fallback. Before this, the first
+    /// attempt after a USB reset failed, counted as a refusal, and the next one
+    /// opened on the channel list's 144.950 MHz: the 2 m radio and the 70 cm
+    /// one alike (SP9TKN, 2026-11-25).
+    rx_reach: Vec<(f64, f64)>,
     /// The dial, and the frequency it was stood in for, on the background
     /// attempt now in flight. Set where the attempt is spawned and read where
     /// it answers, because the worker only reports the source it opened — and
@@ -4645,6 +4654,11 @@ const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(10);
 ///
 /// With decimation off this hands the block straight back rather than copying
 /// it into `out`, so the ordinary case pays nothing at all.
+/// Whether `hz` lies inside one of these published receive ranges.
+fn reach_covers(reach: &[(f64, f64)], hz: f64) -> bool {
+    hz.is_finite() && hz > 0.0 && reach.iter().any(|&(lo, hi)| hz >= lo && hz <= hi)
+}
+
 fn decimate<'a>(
     decim: Option<&mut Decimator>,
     raw: &'a [Complex32],
@@ -5030,6 +5044,9 @@ fn engine_thread(
     // fallback apply. A device that was not there is retried on the same
     // centre, which is what the operator left on the dial.
     let seeded_refused_center_hz: Option<f64> = None;
+    // Only a front end that opened says truthfully what it can reach.
+    let seeded_rx_reach =
+        if source.needs_reopen() { Vec::new() } else { caps.freq_ranges_rx.clone() };
     // Held separately from what this front end can carry: a start on a stand-in
     // (a radio switched off, a rig that isn't there yet) must not be the thing
     // that forgets it — see `Engine::want_decimation`.
@@ -5559,6 +5576,7 @@ fn engine_thread(
         // attempt is made at the dial and only its failure arms the fallback.
         refused_center_hz: seeded_refused_center_hz,
         channel_attempt: 0,
+        rx_reach: seeded_rx_reach,
         retry_asked_hz: 0.0,
         retry_fell_back_to: None,
         // Both VFOs start on the mode the receiver came up in; the remembered
@@ -19505,11 +19523,23 @@ impl Engine {
 
     /// An open at `center` failed, so an attempt that would repeat it is
     /// wasted: record it and let [`Self::reopen_centre`] offer the fallback.
-    fn note_open_refused(&mut self, center: f64) {
+    ///
+    /// Returns whether it was taken as a refusal: a frequency inside what the
+    /// hardware said it reaches is not one it can refuse, so that failure is a
+    /// radio not back yet and the next attempt asks the dial again.
+    fn note_open_refused(&mut self, center: f64) -> bool {
+        if reach_covers(&self.rx_reach, center) {
+            debug!(
+                "the radio is not back yet; the next attempt asks {:.6} MHz again",
+                center / 1e6
+            );
+            return false;
+        }
         self.refused_center_hz = Some(center);
         // Move down the channel list, so the next attempt is not the one that
         // just failed.
         self.channel_attempt = self.channel_attempt.saturating_add(1);
+        true
     }
 
     /// Record a frequency the front end is on, **unless a stand-in is in
@@ -19606,7 +19636,7 @@ impl Engine {
                 // frequency that was refused, so it must not be recorded as one
                 // that tuned.
                 let first_refusal = self.refused_center_hz.is_none();
-                self.note_open_refused(asked);
+                let first_refusal = self.note_open_refused(asked) && first_refusal;
                 self.adopt_source(source, caps);
                 self.retry_at = if first_refusal {
                     Some(Instant::now())
@@ -19628,7 +19658,7 @@ impl Engine {
             Err(e) => {
                 // The dial is what was asked for and did not work, so an attempt
                 // that repeats it is the attempt that just failed.
-                self.note_open_refused(asked);
+                let _ = self.note_open_refused(asked);
                 warn!("interface change failed: {e}");
                 let _ = self
                     .event_tx
@@ -19683,7 +19713,7 @@ impl Engine {
                     // frequency it was asked for (#72), so it is not recorded as
                     // one that tuned, and the next attempt goes to the fallback.
                     let first_refusal = self.refused_center_hz.is_none();
-                    self.note_open_refused(self.retry_asked_hz);
+                    let first_refusal = self.note_open_refused(self.retry_asked_hz) && first_refusal;
                     self.retry_fell_back_to = None;
                     self.adopt_source(source, caps);
                     self.retry_at = if first_refusal {
@@ -19708,8 +19738,10 @@ impl Engine {
                 }
                 Ok(Err(e)) => {
                     // The attempt asked for the dial and the radio would not
-                    // open on it, so the next one must not simply repeat it.
-                    self.note_open_refused(self.retry_asked_hz);
+                    // open on it, so the next one must not simply repeat it —
+                    // unless it is a frequency this hardware reaches, in which
+                    // case it simply was not back yet.
+                    let _ = self.note_open_refused(self.retry_asked_hz);
                     self.retry_fell_back_to = None;
                     // Back off: a rig that isn't there yet is the normal case
                     // here, so this must not turn into a busy retry loop.
@@ -19799,6 +19831,11 @@ impl Engine {
         self.center_trail.clear();
         self.stream_center_hz = self.source.center_hz();
         self.caps = caps;
+        // A stand-in publishes nothing worth keeping; the reach of the hardware
+        // it stands in for is what the reconnect needs (see `rx_reach`).
+        if !self.source.needs_reopen() && !self.caps.freq_ranges_rx.is_empty() {
+            self.rx_reach = self.caps.freq_ranges_rx.clone();
+        }
         self.caps.center_is_dial = self.source.center_is_dial();
         self.caps.cw_audio_keyed = self.source.cw_audio_keyed();
         self.caps.commands_squelch = self.source.commands_squelch();
