@@ -7848,7 +7848,10 @@ impl Engine {
         }
         if let Some(label) = self.dsd.take_label() {
             let notice = label.map(|l| format!("DSD: {l}"));
-            let _ = self.event_tx.send(RadioEvent::Notice(notice));
+            // A label that changes with every carrier: for a window that is not
+            // reading only the newest matters (about 90 piled up every ten
+            // minutes on the 2 m scanner, 2026-11-26).
+            self.emit_reading(RadioEvent::Notice(notice));
         }
     }
 
@@ -9065,7 +9068,12 @@ impl Engine {
                 }
                 DigiAction::SstvId(call) => self.picup_identified(call),
                 DigiAction::SstvStatus(s) => {
-                    let _ = self.event_tx.send(RadioEvent::SstvStatus(s));
+                    // A status, several a second while the decoder listens: like
+                    // the meters, past the backlog it is dropped. Sent straight,
+                    // the IC-7100's — on SSTV under its ISS lock, switched off and
+                    // hidden — piled up about 4000 every ten minutes while the
+                    // window was minimised (SP9TKN, 2026-11-26).
+                    self.emit_reading(RadioEvent::SstvStatus(s));
                 }
                 DigiAction::WefaxLine { image_id, y, gray } => {
                     let _ = self.event_tx.send(RadioEvent::WefaxLine { image_id, y, gray });
