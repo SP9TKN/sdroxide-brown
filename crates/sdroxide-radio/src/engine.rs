@@ -16315,7 +16315,12 @@ impl Engine {
         let apply = lock.track.corrections_active || was_active;
         if now >= lock.next_emit {
             lock.next_emit = now + SAT_EMIT_INTERVAL;
-            let _ = self.event_tx.send(RadioEvent::SatTrack(Some(Box::new(lock.track.clone()))));
+            // A snapshot twice a second, like the meters: past the backlog it is
+            // dropped, and the next one finds the window reading again. Sent
+            // straight it piled up while the window was minimised — the
+            // IC-7100's ISS lock, carried on from 11.11 on a radio switched
+            // off, grew Oxide by about 1 MB a minute (SP9TKN, 2026-11-26).
+            self.emit_reading(RadioEvent::SatTrack(Some(Box::new(lock.track.clone()))));
         }
         self.sat_lock = Some(lock);
         if apply {
