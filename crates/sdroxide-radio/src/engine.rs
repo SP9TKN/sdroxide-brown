@@ -4667,6 +4667,21 @@ const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(10);
 ///
 /// With decimation off this hands the block straight back rather than copying
 /// it into `out`, so the ordinary case pays nothing at all.
+/// Whether a raw block comes from an 8-bit front end: a few of its first
+/// samples sit exactly on the RTL-SDR byte grid.
+fn on_u8_grid(raw: &[Complex32]) -> bool {
+    use crate::timeshift::format::f32_to_u8_exact;
+    raw.iter()
+        .take(8)
+        .any(|z| f32_to_u8_exact(z.re).is_some() && f32_to_u8_exact(z.im).is_some())
+}
+
+/// The nearest value an RTL-SDR byte stands for.
+fn to_u8_grid(v: f32) -> f32 {
+    let b = (v * 128.0 + 127.4).round().clamp(0.0, 255.0) as u8;
+    crate::timeshift::format::u8_to_f32(b)
+}
+
 /// The lowest rate the I/Q buffer is taken down to.
 const TS_MIN_RATE_HZ: f64 = 100_000.0;
 
@@ -13204,6 +13219,15 @@ impl Engine {
         if let Some(d) = self.ts_decim.as_mut() {
             d.process(raw, &mut block);
         }
+        // An 8-bit front end (an RTL-SDR) is recorded at its own resolution, as
+        // its raw bytes always were: the decimator's output, off that grid,
+        // went to disk as 16-bit frames three times the size (2026-11-26).
+        if f > 1 && on_u8_grid(raw) {
+            for z in block.iter_mut() {
+                z.re = to_u8_grid(z.re);
+                z.im = to_u8_grid(z.im);
+            }
+        }
         self.feed_timeshift(&block);
         self.ts_block = block;
     }
@@ -19774,6 +19798,18 @@ impl Engine {
         let Some(why) = self.deaf.tick(now, self.source.rx_gain_db(), scanning) else {
             return;
         };
+        // The raw-noise rule is logged, never acted on: strong signals in the
+        // dongle's band make it fire with nothing wrong (17 reopens on the 2 m
+        // scanner in the night of 25/26.11, the level after each one unchanged).
+        if let crate::deaf_watch::Deaf::Collapsed { power_dbfs, baseline_dbfs } = &why {
+            info!(
+                "deaf watch: raw noise {power_dbfs:.1} dBFS against {baseline_dbfs:.1} dBFS for a \
+                 minute — only logged ({})",
+                self.deaf.report(now, scanning)
+            );
+            self.deaf.collapse_noted();
+            return;
+        }
         let what = match &why {
             crate::deaf_watch::Deaf::Silent(d) => {
                 format!("the squelch has not opened for {} min", d.as_secs() / 60)

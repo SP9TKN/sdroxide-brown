@@ -31,8 +31,10 @@ impl IqSource for Dongle {
     fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
         // About real time: 1000 samples is 4 ms at 250 kS/s.
         let n = buf.len().min(1000);
+        // What an RTL-SDR delivers: bytes, as the native driver converts them.
+        let byte = |b: u8| (b as f32 - 127.4) * (1.0 / 128.0);
         for (i, s) in buf[..n].iter_mut().enumerate() {
-            *s = Complex32::new(((i % 7) as f32 - 3.0) * 0.01, ((i % 5) as f32 - 2.0) * 0.01);
+            *s = Complex32::new(byte(124 + (i % 7) as u8), byte(125 + (i % 5) as u8));
         }
         std::thread::sleep(Duration::from_millis(4));
         Ok(n)
@@ -56,6 +58,22 @@ fn caps() -> DeviceCaps {
 }
 
 static CONFIG_DIR: Mutex<()> = Mutex::new(());
+
+/// Every frame's codec in a buffer file: 1 = the dongle's own bytes, 2 = 16-bit.
+fn frame_codecs(path: &std::path::Path) -> Vec<u8> {
+    let b = std::fs::read(path).unwrap_or_default();
+    let mut out = Vec::new();
+    let mut p = 32;
+    while p + 5 <= b.len() {
+        let tag = b[p];
+        let len = u32::from_le_bytes([b[p + 1], b[p + 2], b[p + 3], b[p + 4]]) as usize;
+        if tag == 1 && p + 5 + 13 <= b.len() {
+            out.push(b[p + 5 + 12]);
+        }
+        p += 5 + len;
+    }
+    out
+}
 
 /// The rate in a buffer file's header (bytes 12..16, little-endian).
 fn header_rate(path: &std::path::Path) -> Option<u32> {
@@ -125,6 +143,28 @@ fn dec_four_does_not_stop_the_buffer() {
     assert!(
         rates.iter().all(|&r| r == 125_000),
         "the buffer should keep its own 125 kS/s whatever DEC is on; files say {rates:?}"
+    );
+    // And at the dongle's own 8 bits, as it always recorded: decimated samples
+    // off that grid went to disk as 16-bit frames three times the size
+    // (SP9TKN, 2026-11-26).
+    let mut codecs: Vec<u8> = Vec::new();
+    while std::time::Instant::now() < deadline + Duration::from_secs(5) {
+        codecs = std::fs::read_dir(&radio_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "tsq"))
+            .flat_map(|p| frame_codecs(&p))
+            .collect();
+        if !codecs.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!codecs.is_empty(), "no frames were written");
+    assert!(
+        codecs.iter().all(|&c| c == 1),
+        "an 8-bit dongle's buffer must be written as 8-bit frames (codec 1); got {codecs:?}"
     );
     let _ = std::fs::remove_dir_all(&root);
 }

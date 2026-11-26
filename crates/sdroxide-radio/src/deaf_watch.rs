@@ -14,11 +14,13 @@
 //!   parked on one channel. A reopen costs a second of audio, so the price of
 //!   a band that really is that quiet is small — and it backs off, doubling up
 //!   to four hours, until something is heard again.
-//! - **The front end's own noise collapsing.** The raw samples' power, learned
-//!   per gain setting, falling 12 dB under what it was for a full minute: a
-//!   tuner that stopped amplifying. Unproven on this failure — no recording of
-//!   it exists — so it is logged every ten minutes alongside the silence clock,
-//!   which is what tells the next incident which of the two saw it first.
+//! - **The front end's own noise collapsing** — reported, and only *logged*.
+//!   The raw samples' power, learned per gain setting, falling 12 dB under
+//!   what it was for a full minute. On the 2 m scanner this fired 17 times in
+//!   the night of 25/26.11 with nothing wrong: strong signals inside the
+//!   dongle's 250 kHz lift the baseline, and ordinary quiet then reads as a
+//!   collapse. The engine writes it to the log and leaves the dongle alone; the
+//!   silence rule is the one that reopens.
 
 use std::time::{Duration, Instant};
 
@@ -159,6 +161,12 @@ impl DeafWatch {
             // deafness cannot drag the yardstick down with it.
             self.baseline = Some(b + (p - b) / BASELINE_TAU_SECS);
         }
+    }
+
+    /// A collapse was reported and only logged: start judging afresh, so the
+    /// same stretch is not reported again every second.
+    pub(crate) fn collapse_noted(&mut self) {
+        self.relearn();
     }
 
     /// The dongle was reopened because of `why`.
