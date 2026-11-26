@@ -578,3 +578,101 @@ fn a_usb_reset_comes_back_on_the_dial_not_on_the_channel_list() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// **A dongle that dropped out comes back scanning if it was scanning.**
+///
+/// SP9TKN, 2026-11-26: every automatic reopen — the deaf watch's, and the
+/// reconnect after a USB reset or a refused control write — left the scanner
+/// standing, because the swap resets the scan. The 70 cm scanner stood from
+/// 14:55 until the operator noticed; the 2 m one all night after 21:28.
+#[test]
+fn a_dropped_dongle_comes_back_scanning() {
+    use sdroxide_types::{Command, Mode, RadioEvent, ScanKind, ScanResume, ScannerConfig};
+    let _dir = CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner());
+    let root = temp_root("scan-resume");
+    let store = sdroxide_config::Store::radio(0);
+
+    let asked: Asked = Arc::new(Mutex::new(Vec::new()));
+    let factory: ReopenFn = {
+        let asked = Arc::clone(&asked);
+        Box::new(move |center: f64| {
+            asked.lock().unwrap().push(center);
+            Ok((Box::new(Real { center }) as Box<dyn IqSource>, caps()))
+        })
+    };
+    let cfg = EngineConfig {
+        tx_ham_only: false,
+        remember_session: true,
+        store: store.clone(),
+        reopen: Some(factory),
+        ..Default::default()
+    };
+    let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut h = start_engine(
+        Box::new(Pulled { center: 145_000_000.0, gone: Arc::clone(&gone) }),
+        caps(),
+        cfg,
+    );
+    h.cmd_tx
+        .send(Command::SetScannerConfig(ScannerConfig {
+            kind: ScanKind::Range,
+            range_lo_hz: 144_000_000.0,
+            range_hi_hz: 146_000_000.0,
+            step_hz: 12_500.0,
+            mode: Mode::Nfm,
+            threshold_db: -60.0,
+            follow_squelch: false,
+            dwell_ms: 60,
+            resume: ScanResume::Carrier,
+            resume_ms: 300,
+            skip: Vec::new(),
+            ..ScannerConfig::default()
+        }))
+        .unwrap();
+    h.cmd_tx.send(Command::SetScanning(true)).unwrap();
+
+    // The scanner is running, as the operator left it.
+    let mut running = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline && !running {
+        while let Ok(ev) = h.event_rx.try_recv() {
+            if let RadioEvent::State(s) = ev {
+                running = s.scan.running;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(running, "the scan never started");
+
+    // The USB reset: the dongle goes, the reconnect brings it back.
+    gone.store(true, std::sync::atomic::Ordering::Relaxed);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline && asked.lock().unwrap().is_empty() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!asked.lock().unwrap().is_empty(), "the engine never reconnected");
+
+    // A moment for the new front end to come in, then: still scanning.
+    let settle = std::time::Instant::now() + Duration::from_secs(3);
+    let mut last = None;
+    while std::time::Instant::now() < settle {
+        while let Ok(ev) = h.event_rx.try_recv() {
+            if let RadioEvent::State(s) = ev {
+                last = Some(s.scan.running);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        last,
+        Some(true),
+        "after the dongle came back the scanner was left standing; the operator never stopped it"
+    );
+
+    let thread = h.thread.take();
+    drop(h.cmd_tx);
+    if let Some(t) = thread {
+        let _ = t.join();
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

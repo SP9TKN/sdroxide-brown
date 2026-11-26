@@ -4085,6 +4085,10 @@ struct Engine {
     /// Since when the squelch has been open without a break: only half a second
     /// of it counts as hearing, so a spike at a scanner's retune does not.
     deaf_open_since: Option<Instant>,
+    /// The scan was running when the dongle was reopened behind the operator's
+    /// back (deaf watch, reconnect after a drop): start it again once the new
+    /// front end is in. The swap itself resets the scan.
+    resume_scan_after_reopen: bool,
     /// The dial, and the frequency it was stood in for, on the background
     /// attempt now in flight. Set where the attempt is spawned and read where
     /// it answers, because the worker only reports the source it opened — and
@@ -5625,6 +5629,7 @@ fn engine_thread(
         deaf_polled: Instant::now(),
         deaf_reported: Instant::now(),
         deaf_open_since: None,
+        resume_scan_after_reopen: false,
         retry_asked_hz: 0.0,
         retry_fell_back_to: None,
         // Both VFOs start on the mode the receiver came up in; the remembered
@@ -17860,6 +17865,9 @@ impl Engine {
 
     /// Start or stop scanning, saying why if it cannot start.
     fn set_scanning(&mut self, on: bool) {
+        // The operator (or a client) has said what they want: that wins over a
+        // resume still pending from a reopen.
+        self.resume_scan_after_reopen = false;
         if !on {
             self.stop_scan(None);
             return;
@@ -17964,6 +17972,7 @@ impl Engine {
     /// tuning stops the scanner, as it does on every radio that has one; the
     /// alternative is the engine and the operator fighting over the VFO.
     fn stop_scan_for_operator(&mut self) {
+        self.resume_scan_after_reopen = false;
         if self.state.scan.running {
             self.stop_scan(None);
         }
@@ -18115,6 +18124,8 @@ impl Engine {
             if let Some(sc) = self.scan.as_mut() {
                 sc.phase = ScanPhase::Holding { since: now, last_busy: now };
             }
+            // The scanner found something: the radio hears.
+            self.deaf.heard(now);
             self.state.scan.holding = true;
             self.emit_state();
         } else {
@@ -18129,6 +18140,7 @@ impl Engine {
             if let Some(sc) = self.scan.as_mut() {
                 sc.phase = ScanPhase::Holding { since, last_busy: now };
             }
+            self.deaf.heard(now);
         }
         let grace = Duration::from_millis(self.scan_cfg.resume_ms as u64);
         let done = match self.scan_cfg.resume {
@@ -19760,6 +19772,12 @@ impl Engine {
             return;
         }
         self.deaf.observe(raw);
+        // A carrier the digital decoder is working on is heard, whatever the
+        // squelch: at 14:55 on 26.11 the 70 cm squelch had not been open for
+        // half a second in 30 min while DMR carriers were being caught.
+        if self.dsd.digital() {
+            self.deaf.heard(Instant::now());
+        }
         if self.main.as_ref().is_some_and(|m| m.sq_open) {
             let now = Instant::now();
             let since = *self.deaf_open_since.get_or_insert(now);
@@ -19780,6 +19798,7 @@ impl Engine {
             return;
         }
         self.deaf_polled = now;
+        self.resume_scan_if_due();
         if self.caps.driver != "rtlsdr"
             || self.audio_mode
             || self.source.needs_reopen()
@@ -19793,7 +19812,14 @@ impl Engine {
         let scanning = self.state.scan.running;
         if now.saturating_duration_since(self.deaf_reported) >= Duration::from_secs(600) {
             self.deaf_reported = now;
-            info!("deaf watch: {}", self.deaf.report(now, scanning));
+            // The engine-to-window queue's length rides along: on 26.11 Oxide's
+            // memory grew about 1 MB a minute while minimised, and this says
+            // whether events piling up for a window that is not reading are it.
+            info!(
+                "deaf watch: {}, events queued for the window {}",
+                self.deaf.report(now, scanning),
+                self.event_tx.len()
+            );
         }
         let Some(why) = self.deaf.tick(now, self.source.rx_gain_db(), scanning) else {
             return;
@@ -19823,8 +19849,29 @@ impl Engine {
             self.deaf.report(now, scanning)
         );
         self.notice(&format!("The radio seems deaf ({what}) — reopening it"));
+        if self.state.scan.running {
+            self.resume_scan_after_reopen = true;
+        }
         self.reopen_source();
         self.deaf.reopened(Instant::now(), &why);
+        self.resume_scan_if_due();
+    }
+
+    /// Start the scan again after a reopen took it down, once a real front end
+    /// is in (a reopen that failed is picked up by the reconnect, which ends up
+    /// here too).
+    fn resume_scan_if_due(&mut self) {
+        if !self.resume_scan_after_reopen
+            || self.source.needs_reopen()
+            || self.state.scan.running
+            || self.audio_mode
+            || self.caps.driver == "timeshift"
+        {
+            return;
+        }
+        info!("the dongle was reopened while scanning: the scan carries on");
+        // `set_scanning` clears the pending flag itself.
+        self.set_scanning(true);
     }
 
     /// Throw away a background reconnect attempt, standing down whatever it
@@ -19872,6 +19919,9 @@ impl Engine {
                     // A stand-in, not an open: the front end refused the
                     // frequency it was asked for (#72), so it is not recorded as
                     // one that tuned, and the next attempt goes to the fallback.
+                    if self.state.scan.running {
+                        self.resume_scan_after_reopen = true;
+                    }
                     let first_refusal = self.refused_center_hz.is_none();
                     let first_refusal = self.note_open_refused(self.retry_asked_hz) && first_refusal;
                     self.retry_fell_back_to = None;
@@ -19891,10 +19941,16 @@ impl Engine {
                         (self.retry_asked_hz, self.retry_fell_back_to.take());
                     let at = source.center_hz();
                     self.note_opened(at);
+                    // A drop is not the operator stopping the scan: the swap
+                    // resets it, so it is started again on the new front end.
+                    if self.state.scan.running {
+                        self.resume_scan_after_reopen = true;
+                    }
                     self.adopt_source(source, caps);
                     if let Some(at) = fell_back_to {
                         self.note_opened_elsewhere(asked, at);
                     }
+                    self.resume_scan_if_due();
                 }
                 Ok(Err(e)) => {
                     // The attempt asked for the dial and the radio would not
