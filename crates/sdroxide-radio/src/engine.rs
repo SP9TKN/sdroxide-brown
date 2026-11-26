@@ -3262,7 +3262,9 @@ struct Engine {
     scope_seq: u32,
     /// Auto-ranged dB window for the full-band lane, smoothed across frames.
     wide_levels: Option<(f32, f32)>,
-    event_tx: Sender<RadioEvent>,
+    event_tx: EventTx,
+    /// When the event queue was last reported to the log (see `poll_queue_report`).
+    queue_reported: Instant,
     main: Option<RxChain>,
     sub: Option<RxChain>,
     mixer: Option<StereoMixer>,
@@ -4700,6 +4702,62 @@ fn timeshift_factor(device_rate_hz: f64) -> u32 {
     f
 }
 
+/// The engine's sender of events to the window, counting by name what it sends
+/// while the window's queue is past [`Engine::STATE_BACKLOG`] — the events that
+/// pile up while nobody reads them (SP9TKN, 2026-11-26: Oxide grew ~1 MB a
+/// minute while minimised).
+struct EventTx {
+    inner: Sender<RadioEvent>,
+    piled: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+}
+
+impl EventTx {
+    fn new(inner: Sender<RadioEvent>) -> Self {
+        EventTx { inner, piled: std::sync::Mutex::new(std::collections::HashMap::new()) }
+    }
+
+    fn send(&self, ev: RadioEvent) -> Result<(), crossbeam_channel::SendError<RadioEvent>> {
+        if self.inner.len() >= Engine::STATE_BACKLOG
+            && let Ok(mut m) = self.piled.lock()
+        {
+            *m.entry(event_kind(&ev)).or_insert(0) += 1;
+        }
+        self.inner.send(ev)
+    }
+
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// What piled up since the last call, most first.
+    fn take_piled(&self) -> Vec<(String, u64)> {
+        let Ok(mut m) = self.piled.lock() else { return Vec::new() };
+        let mut v: Vec<(String, u64)> = m.drain().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v
+    }
+}
+
+/// An event's variant name, from the start of its `Debug` form, cut short so a
+/// large payload is never formatted in full.
+fn event_kind(ev: &RadioEvent) -> String {
+    struct Head(String);
+    impl std::fmt::Write for Head {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            for c in s.chars() {
+                if !(c.is_alphanumeric() || c == '_') || self.0.len() >= 40 {
+                    return Err(std::fmt::Error);
+                }
+                self.0.push(c);
+            }
+            Ok(())
+        }
+    }
+    let mut h = Head(String::new());
+    let _ = std::fmt::Write::write_fmt(&mut h, format_args!("{ev:?}"));
+    if h.0.is_empty() { "?".into() } else { h.0 }
+}
+
 /// Whether `hz` lies inside one of these published receive ranges.
 fn reach_covers(reach: &[(f64, f64)], hz: f64) -> bool {
     hz.is_finite() && hz > 0.0 && reach.iter().any(|&(lo, hi)| hz >= lo && hz <= hi)
@@ -5317,7 +5375,8 @@ fn engine_thread(
         state,
         cfg,
         analyzer,
-        event_tx,
+        event_tx: EventTx::new(event_tx),
+        queue_reported: Instant::now(),
         main,
         sub: None,
         mixer,
@@ -6019,6 +6078,7 @@ fn engine_thread(
         // front-end is only a stand-in — no trip through Settings.
         engine.poll_reconnect();
         engine.poll_deaf();
+        engine.poll_queue_report();
         engine.poll_playback();
         engine.poll_timeshift();
         // A buffer playback whose frames have gone unfetched for a few seconds
@@ -19768,6 +19828,27 @@ impl Engine {
                     .send(RadioEvent::Notice(Some(format!("Interface change failed: {e}"))));
             }
         }
+    }
+
+    /// Every ten minutes: how long this radio's event queue for the window is,
+    /// and what it sent while that queue was past its backlog — the events
+    /// that pile up when nobody reads them (diagnosis, 2026-11-26).
+    fn poll_queue_report(&mut self) {
+        let now = Instant::now();
+        if now.saturating_duration_since(self.queue_reported) < Duration::from_secs(600) {
+            return;
+        }
+        self.queue_reported = now;
+        let piled = self.event_tx.take_piled();
+        let top = if piled.is_empty() {
+            "nothing".to_string()
+        } else {
+            piled.iter().take(10).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
+        };
+        info!(
+            "event queue for the window: {} queued; sent past the backlog in 10 min: {top}",
+            self.event_tx.len()
+        );
     }
 
     /// The raw block for the deaf-dongle watch, and whether the squelch is
