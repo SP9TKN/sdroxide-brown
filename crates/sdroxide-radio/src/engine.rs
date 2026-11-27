@@ -4688,6 +4688,22 @@ fn to_u8_grid(v: f32) -> f32 {
     crate::timeshift::format::u8_to_f32(b)
 }
 
+/// How long a proved digital carrier may go without speech before the scanner
+/// moves on (the user's choice, 2026-11-27): a real DMR call names its parties or
+/// gives sound within about half a second.
+const DIGITAL_NO_SPEECH_MS: u64 = 1500;
+
+/// Whether the scanner is done with a digital carrier: proved this long ago with
+/// no speech in it, or speech that has been over for the resume time while the
+/// carrier (a repeater's hang) is still on.
+fn digital_hold_over(proved_for_ms: Option<u64>, speech_ago_ms: Option<u64>, resume_ms: u64) -> bool {
+    match (proved_for_ms, speech_ago_ms) {
+        (_, Some(ago)) => ago >= resume_ms,
+        (Some(proved), None) => proved >= DIGITAL_NO_SPEECH_MS,
+        (None, None) => false,
+    }
+}
+
 /// The lowest rate the I/Q buffer is taken down to.
 const TS_MIN_RATE_HZ: f64 = 100_000.0;
 
@@ -18223,7 +18239,24 @@ impl Engine {
             // grace period runs from when the signal actually stopped.
             ScanResume::Carrier => !busy && now.duration_since(last_busy) >= grace,
         };
-        if done {
+        // A digital carrier with nobody talking in it is not worth the wait: data
+        // bursts and a repeater's hang after a call held the scanner for their
+        // whole length plus the grace (SP9TKN, 2026-11-27). Analog, and the
+        // manual resume, are left as they were.
+        let digital_done = self.scan_cfg.resume != ScanResume::Manual
+            && self.dsd.digital()
+            && digital_hold_over(
+                self.dsd.proved_for_ms(),
+                self.dsd.speech_ago_ms(),
+                self.scan_cfg.resume_ms as u64,
+            );
+        if digital_done {
+            info!(
+                "scan: {:.4} MHz digital without speech, moving on",
+                self.state.active_freq_hz() / 1e6
+            );
+        }
+        if done || digital_done {
             self.scan_advance(now);
         }
     }
@@ -25838,5 +25871,26 @@ mod ts_rate_tests {
         assert_eq!(timeshift_factor(2_048_000.0), 16);
         assert_eq!(timeshift_factor(96_000.0), 1);
         assert_eq!(timeshift_factor(48_000.0), 1);
+    }
+}
+
+#[cfg(test)]
+mod digital_scan_tests {
+    use super::digital_hold_over;
+
+    /// SP9TKN, 2026-11-27: a digital carrier with nobody talking is passed after
+    /// 1.5 s; after a call, 2 s (the resume time) of no speech is enough, carrier
+    /// or not.
+    #[test]
+    fn a_digital_carrier_without_speech_is_passed() {
+        // Data burst: proved, no speech.
+        assert!(!digital_hold_over(Some(1000), None, 2000));
+        assert!(digital_hold_over(Some(1500), None, 2000));
+        // A call in progress: speech a moment ago.
+        assert!(!digital_hold_over(Some(9000), Some(300), 2000));
+        // The repeater's hang after the call.
+        assert!(digital_hold_over(Some(12000), Some(2000), 2000));
+        // Not proved digital (yet): nothing to decide here.
+        assert!(!digital_hold_over(None, None, 2000));
     }
 }

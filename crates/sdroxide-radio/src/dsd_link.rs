@@ -110,6 +110,17 @@ struct Shared {
     carrier_proved: AtomicBool,
     /// ...and speech came out of the decoder during it.
     carrier_speech: AtomicBool,
+    /// When this carrier was proved digital, on [`mono_ms`]'s clock; 0 = not (yet).
+    proved_at: AtomicU64,
+    /// When speech last came out of the decoder on this carrier; 0 = none yet.
+    voice_at: AtomicU64,
+}
+
+/// Milliseconds since this process first asked, never 0: a clock both the decoder
+/// thread and the engine read, for "how long ago" without passing an `Instant`.
+fn mono_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
 }
 
 pub(crate) struct DsdLink {
@@ -277,6 +288,19 @@ impl DsdLink {
         }
     }
 
+    /// How long ago the carrier on now was proved digital, in milliseconds.
+    pub(crate) fn proved_for_ms(&self) -> Option<u64> {
+        let at = self.shared.proved_at.load(Ordering::Relaxed);
+        (self.enabled && at != 0).then(|| mono_ms().saturating_sub(at))
+    }
+
+    /// How long ago speech last came out of the decoder on this carrier, in
+    /// milliseconds; `None` while there has been none.
+    pub(crate) fn speech_ago_ms(&self) -> Option<u64> {
+        let at = self.shared.voice_at.load(Ordering::Relaxed);
+        (self.enabled && at != 0).then(|| mono_ms().saturating_sub(at))
+    }
+
     /// What the decoder made of the carrier that is on or has just gone: `None`
     /// when it never proved it digital, else whether it heard speech in it.
     pub(crate) fn heard_speech(&self) -> Option<bool> {
@@ -349,6 +373,8 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
             proved_here = false;
             shared.carrier_proved.store(false, Ordering::Relaxed);
             shared.carrier_speech.store(false, Ordering::Relaxed);
+            shared.proved_at.store(0, Ordering::Relaxed);
+            shared.voice_at.store(0, Ordering::Relaxed);
             carrier_system = None;
             voiced = 0;
             start_known = known.get(&freq).is_some_and(|t| t.elapsed().is_ok_and(|e| e < KNOWN_FOR));
@@ -367,6 +393,7 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
         proved_here |= proved && carrier;
         if proved_here {
             shared.carrier_proved.store(true, Ordering::Relaxed);
+            let _ = shared.proved_at.compare_exchange(0, mono_ms(), Ordering::Relaxed, Ordering::Relaxed);
         }
         if proved && carrier && carrier_system.is_none() {
             carrier_system = st.system;
@@ -428,13 +455,20 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
             // Speech, not the decoder's silence or a stray frame: data and control bursts give
             // none at all, and a frame or two of vocoded noise falls short of `VOICE_MIN_MS`.
             if proved_here {
-                voiced += voiced_ms(&held_a) + voiced_ms(&held_b) + voiced_ms(&a) + voiced_ms(&b);
+                let now_voiced = voiced_ms(&held_a) + voiced_ms(&held_b) + voiced_ms(&a) + voiced_ms(&b);
+                voiced += now_voiced;
+                if now_voiced > 0 && shared.carrier_speech.load(Ordering::Relaxed) {
+                    shared.voice_at.store(mono_ms(), Ordering::Relaxed);
+                }
                 // A call whose parties the decoder read is a call, however little of it came
                 // through as sound: all fifteen real SM GLI calls measured named their talker,
                 // one of them with only a quarter of a second of clear audio; none of forty short
                 // bursts did (2026-11-20).
                 if voiced >= VOICE_MIN_MS || !st.parties.is_empty() {
-                    shared.carrier_speech.store(true, Ordering::Relaxed);
+                    if !shared.carrier_speech.swap(true, Ordering::Relaxed) {
+                        // The call starts here for the scanner's "after the talk" clock.
+                        shared.voice_at.store(mono_ms(), Ordering::Relaxed);
+                    }
                 }
             }
             if let Ok(mut f) = shared.fifo.lock() {
