@@ -110,11 +110,10 @@ void PhaseLock::configure(float freq, float bandwidth, float minsignal)
     //m_lock_delay = 1;
     m_lock_cnt   = 0;
 
-    fprintf(stderr, "PhaseLock::configure: freq: %f bandwidth: %f minsignal: %f, m_lock_delay: %d\n",
-            freq,
-            bandwidth,
-            minsignal,
-            m_lock_delay);
+    // SP9TKN 2026-11-28: no line to stderr. It came at every decoder (re)start, two thirds of
+    // Oxide's log (~6.9 MB a day) and nothing in it anybody reads.
+    (void) freq;
+    (void) minsignal;
 
     // Create 2nd order filter for I/Q representation of phase error.
     // Filter has two poles, unit DC gain.
