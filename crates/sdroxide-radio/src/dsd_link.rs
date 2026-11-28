@@ -64,6 +64,19 @@ const VOICE_MIN_MS: usize = 500;
 /// One 20 ms frame of the decoder's audio, which comes back at [`RATE_HZ`].
 const VOICE_FRAME: usize = RATE_HZ as usize / 50;
 
+/// A carrier with talkers read is listed as a call only from this long on, unless enough of it
+/// came through as sound.
+const LISTED_PARTIES_MIN_MS: usize = 3000;
+
+/// Whether the buffer's list calls this digital carrier one "with voice": half a second of
+/// decoded sound, or talkers read on a carrier of at least [`LISTED_PARTIES_MIN_MS`]. The short
+/// SM GLI transmissions with talkers but no sound (1.8-2.0 s, 0-200 ms of it) are call setups,
+/// not calls (SP9TKN, 2026-11-28); a real call that came through with only a quarter of a second
+/// of clear audio was twelve seconds long (2026-11-20).
+fn listed_as_voice(voiced_ms: usize, parties: bool, carrier_ms: usize) -> bool {
+    voiced_ms >= VOICE_MIN_MS || (parties && carrier_ms >= LISTED_PARTIES_MIN_MS)
+}
+
 /// Milliseconds of decoded audio in `s` that have sound in them, frame by frame.
 fn voiced_ms(s: &[i16]) -> usize {
     s.chunks(VOICE_FRAME)
@@ -108,8 +121,11 @@ struct Shared {
     dropped: AtomicU64,
     /// This carrier (the last one, once it has gone) was proved digital...
     carrier_proved: AtomicBool,
-    /// ...and speech came out of the decoder during it.
+    /// ...and speech came out of the decoder during it (what the buffer's list shows, see
+    /// [`listed_as_voice`])...
     carrier_speech: AtomicBool,
+    /// ...or at least a call is under way: talkers read, or speech. What the scanner holds on.
+    carrier_call: AtomicBool,
     /// When this carrier was proved digital, on [`mono_ms`]'s clock; 0 = not (yet).
     proved_at: AtomicU64,
     /// When speech last came out of the decoder on this carrier; 0 = none yet.
@@ -373,6 +389,7 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
             proved_here = false;
             shared.carrier_proved.store(false, Ordering::Relaxed);
             shared.carrier_speech.store(false, Ordering::Relaxed);
+            shared.carrier_call.store(false, Ordering::Relaxed);
             shared.proved_at.store(0, Ordering::Relaxed);
             shared.voice_at.store(0, Ordering::Relaxed);
             carrier_system = None;
@@ -457,18 +474,22 @@ fn decode_loop(rx: crossbeam_channel::Receiver<Vec<i16>>, shared: Arc<Shared>, d
             if proved_here {
                 let now_voiced = voiced_ms(&held_a) + voiced_ms(&held_b) + voiced_ms(&a) + voiced_ms(&b);
                 voiced += now_voiced;
-                if now_voiced > 0 && shared.carrier_speech.load(Ordering::Relaxed) {
+                if now_voiced > 0 && shared.carrier_call.load(Ordering::Relaxed) {
                     shared.voice_at.store(mono_ms(), Ordering::Relaxed);
                 }
                 // A call whose parties the decoder read is a call, however little of it came
                 // through as sound: all fifteen real SM GLI calls measured named their talker,
                 // one of them with only a quarter of a second of clear audio; none of forty short
                 // bursts did (2026-11-20).
-                if voiced >= VOICE_MIN_MS || !st.parties.is_empty() {
-                    if !shared.carrier_speech.swap(true, Ordering::Relaxed) {
-                        // The call starts here for the scanner's "after the talk" clock.
-                        shared.voice_at.store(mono_ms(), Ordering::Relaxed);
-                    }
+                if (voiced >= VOICE_MIN_MS || !st.parties.is_empty())
+                    && !shared.carrier_call.swap(true, Ordering::Relaxed)
+                {
+                    // The call starts here for the scanner's "after the talk" clock.
+                    shared.voice_at.store(mono_ms(), Ordering::Relaxed);
+                }
+                let carrier_ms = carrier_samples * 1000 / RATE_HZ as usize;
+                if listed_as_voice(voiced, !st.parties.is_empty(), carrier_ms) {
+                    shared.carrier_speech.store(true, Ordering::Relaxed);
                 }
             }
             if let Ok(mut f) = shared.fifo.lock() {
@@ -556,7 +577,7 @@ fn log_line(dir: &Option<PathBuf>, text: &str) {
 
 #[cfg(test)]
 mod voice_tests {
-    use super::{RATE_HZ, VOICE_MIN_MS, voiced_ms};
+    use super::{RATE_HZ, VOICE_MIN_MS, listed_as_voice, voiced_ms};
 
     fn tone(ms: usize, level: i16) -> Vec<i16> {
         (0..ms * RATE_HZ as usize / 1000).map(|i| if i % 2 == 0 { level } else { -level }).collect()
@@ -572,5 +593,17 @@ mod voice_tests {
         assert_eq!(voiced_ms(&one), 20, "one loud sample is one frame, not a call");
         assert!(voiced_ms(&tone(300, 2000)) < VOICE_MIN_MS);
         assert!(voiced_ms(&tone(600, 2000)) >= VOICE_MIN_MS);
+    }
+
+    /// Measured on the buffer, 2026-11-28: SM GLI call setups with talkers but no sound are not
+    /// listed as calls; real calls are, a long one with very little clear audio too.
+    #[test]
+    fn a_call_setup_without_sound_is_not_listed_as_a_call() {
+        assert!(!listed_as_voice(0, true, 1900), "talkers, no sound, 1.9 s");
+        assert!(!listed_as_voice(200, true, 1900), "talkers, 200 ms of sound, 1.9 s");
+        assert!(listed_as_voice(260, true, 12_000), "a real call, little clear audio, 12 s");
+        assert!(listed_as_voice(5580, true, 12_200), "a real call");
+        assert!(listed_as_voice(600, false, 1500), "half a second of sound is speech");
+        assert!(!listed_as_voice(0, false, 30_000), "a long data carrier");
     }
 }
