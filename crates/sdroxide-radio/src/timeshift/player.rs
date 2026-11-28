@@ -11,8 +11,12 @@
 //! uses: PAUSE, and SEEK in seconds from the oldest sample held. Its status
 //! carries the oldest moment in its stamp, which is how the screen turns a
 //! position into a time of day.
+//!
+//! It also plays the list of transmissions one after another (SP9TKN, 2026-11-28): once the
+//! transmission it was in has played out, it goes on to the next newer one the list shows,
+//! wherever the playback is driven from — the window, the web page, or nobody looking.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sdroxide_types::{Mode, PlaybackCommand, PlaybackStatus, RecordingStamp};
@@ -24,6 +28,45 @@ use crate::{Complex32, RadioError, Result};
 /// Where a fresh playback starts: this far behind the newest sample, so the
 /// recorder's once-a-second writes do not leave it waiting at every step.
 pub const LIVE_CUSHION_US: i64 = 3_000_000;
+
+/// How far past a transmission's end the playback goes before moving on to the next one: the
+/// tail of the last word, and a moment of quiet to tell the two apart.
+const ADVANCE_TAIL_US: i64 = 800_000;
+/// Past this much more, the position was not played there (a step, the timeline): no move.
+const ADVANCE_WINDOW_US: i64 = 5_000_000;
+/// The next transmission starts this much before it, as a click on its row does.
+const ADVANCE_LEAD_US: i64 = 500_000;
+/// How often the position is checked against the list, and the list read again.
+const FOLLOW_EVERY: Duration = Duration::from_millis(200);
+const MARKS_EVERY: Duration = Duration::from_secs(5);
+
+/// What to do once the transmission `was` (start, end; Unix microseconds) has been playing and
+/// the position is now `at`.
+#[derive(Debug, PartialEq)]
+enum AfterPlayed {
+    /// Still in it, or not yet past its tail.
+    Wait,
+    /// Played out: go to the next newer one in the list, which starts here.
+    Go(i64),
+    /// Played out with nothing newer in the list (it plays on, as before), or the position
+    /// is not where playing would have taken it: stop following.
+    Forget,
+}
+
+/// SP9TKN, 2026-11-28: "po zakonczonym odtwarzaniu nagrania odtwarzaj kolejne" - one
+/// transmission, then the next newer one in the list, gaps and hidden ones skipped.
+fn after_played(marks: &[(i64, i64)], was: (i64, i64), at: i64) -> AfterPlayed {
+    if at < was.0 || at > was.1 + ADVANCE_TAIL_US + ADVANCE_WINDOW_US {
+        return AfterPlayed::Forget;
+    }
+    if at < was.1 + ADVANCE_TAIL_US {
+        return AfterPlayed::Wait;
+    }
+    match marks.iter().filter(|m| m.0 > was.0 + 10_000).map(|m| m.0).min() {
+        Some(start) => AfterPlayed::Go(start),
+        None => AfterPlayed::Forget,
+    }
+}
 
 pub struct TimeShiftSource {
     cur: Cursor,
@@ -44,6 +87,16 @@ pub struct TimeShiftSource {
     span: (i64, i64),
     span_at: Instant,
     fault: Option<String>,
+    /// The buffer's folder, for its list of transmissions.
+    dir: PathBuf,
+    /// The listed transmissions (start, end; Unix microseconds), as the played radio's
+    /// settings show them, and when they were read.
+    marks: Vec<(i64, i64)>,
+    marks_at: Option<Instant>,
+    follow_at: Instant,
+    /// The listed transmission the playback is in or has just played, followed so the next
+    /// newer one plays after it.
+    playing: Option<(i64, i64)>,
 }
 
 impl TimeShiftSource {
@@ -77,9 +130,58 @@ impl TimeShiftSource {
             span,
             span_at: Instant::now(),
             fault: None,
+            dir: dir.to_path_buf(),
+            marks: Vec::new(),
+            marks_at: None,
+            follow_at: Instant::now(),
+            playing: None,
         };
         src.take_tunes(true);
         Ok(src)
+    }
+
+    /// Read the list of transmissions again, without what the played radio's settings hide
+    /// (the same list the window and the web page show).
+    fn refresh_marks(&mut self) {
+        if self.marks_at.is_some_and(|t| t.elapsed() < MARKS_EVERY) {
+            return;
+        }
+        self.marks_at = Some(Instant::now());
+        let cfg = sdroxide_config::Store::radio(self.source_radio).load_timeshift_config();
+        self.marks = super::format::read_marks(&self.dir)
+            .into_iter()
+            .filter(|m| !(cfg.hide_voiceless && m.kind == "data") && !(cfg.hide_quiet && m.kind == "quiet"))
+            .map(|m| (m.start_ms * 1000, m.end_ms * 1000))
+            .collect();
+    }
+
+    /// One transmission played, then the next newer in the list (SP9TKN, 2026-11-28).
+    /// Called while playing only: paused or held, the position does not move.
+    fn follow_transmissions(&mut self) {
+        if self.follow_at.elapsed() < FOLLOW_EVERY {
+            return;
+        }
+        self.follow_at = Instant::now();
+        self.refresh_marks();
+        let at = self.cur.position_us();
+        if let Some(&m) = self.marks.iter().find(|m| at >= m.0 && at <= m.1) {
+            self.playing = Some(m);
+            return;
+        }
+        let Some(was) = self.playing else { return };
+        match after_played(&self.marks, was, at) {
+            AfterPlayed::Wait => {}
+            AfterPlayed::Forget => self.playing = None,
+            AfterPlayed::Go(start) => {
+                self.playing = None;
+                // Never back: with the next one this close, it is reached by playing on.
+                let to = start - ADVANCE_LEAD_US;
+                if to > at && self.cur.seek(to).is_ok() {
+                    self.take_tunes(true);
+                    self.throttle = Throttle::new(self.rate);
+                }
+            }
+        }
     }
 
     /// Turn the retunes the cursor met into control updates: the centre first
@@ -156,6 +258,11 @@ impl IqSource for TimeShiftSource {
         if self.paused || self.held {
             std::thread::sleep(Duration::from_millis(50));
             self.throttle = Throttle::new(self.rate);
+            return Ok(0);
+        }
+        // Played one out: on to the next one, its retune handed over first.
+        self.follow_transmissions();
+        if !self.pending.is_empty() {
             return Ok(0);
         }
         self.scratch.clear();
@@ -242,11 +349,112 @@ impl IqSource for TimeShiftSource {
                 self.take_tunes(true);
                 self.throttle = Throttle::new(self.rate);
                 self.fault = None;
+                // Moved by hand: what was playing is no longer followed.
+                self.playing = None;
             }
             // Looping a buffer that keeps growing means nothing; stopping is
             // the engine's (it puts the radio's own interface back).
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::{AfterPlayed, after_played};
+
+    /// SP9TKN, 2026-11-28: one transmission, then the next newer one in the list.
+    #[test]
+    fn a_played_transmission_goes_on_to_the_next_newer_one() {
+        let s = 1_000_000;
+        let marks = [(s, 3 * s), (10 * s, 12 * s + s / 2), (20 * s, 21 * s)];
+        let a = (s, 3 * s);
+        // Still in it, and in its tail: wait.
+        assert_eq!(after_played(&marks, a, 2 * s + s / 2), AfterPlayed::Wait);
+        assert_eq!(after_played(&marks, a, 3 * s + s / 2), AfterPlayed::Wait);
+        // Played out: the next newer, skipping the gap.
+        assert_eq!(after_played(&marks, a, 3 * s + 9 * s / 10), AfterPlayed::Go(10 * s));
+        // After the newest: nothing newer, it plays on as before.
+        assert_eq!(after_played(&marks, (20 * s, 21 * s), 21 * s + 9 * s / 10), AfterPlayed::Forget);
+        // Not where playing would have taken it - far ahead, or back before it: no move.
+        assert_eq!(after_played(&marks, a, 30 * s), AfterPlayed::Forget);
+        assert_eq!(after_played(&marks, a, s / 2), AfterPlayed::Forget);
+    }
+
+    /// The list out of order (two writers) still goes to the next newer one.
+    #[test]
+    fn the_next_one_is_the_nearest_newer_not_the_next_line() {
+        let s = 1_000_000;
+        let marks = [(s, 3 * s), (20 * s, 21 * s), (10 * s, 12 * s)];
+        assert_eq!(after_played(&marks, (s, 3 * s), 4 * s), AfterPlayed::Go(10 * s));
+    }
+
+    /// On a recorded buffer: two transmissions six seconds apart. Played from the first one's
+    /// start, the playback is at the second one within about two seconds, not in the quiet gap.
+    #[test]
+    fn the_player_goes_on_to_the_next_transmission_by_itself() {
+        use super::TimeShiftSource;
+        use crate::source::IqSource;
+        use crate::timeshift::format::read_marks;
+        use crate::timeshift::format::Tune;
+        use crate::timeshift::recorder::{Msg, RecConfig, Recorder};
+        use crate::Complex32;
+        use sdroxide_types::PlaybackCommand;
+
+        let dir = std::env::temp_dir().join(format!("sdroxide-ts-follow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = RecConfig { dir: dir.clone(), keep_us: 3_600_000_000, squelch_mode: false, rate_hz: 250_000, radio: 1 };
+        let mut rec = Recorder::start(cfg, None).unwrap();
+        let block = vec![128u8; 2 * 25_000];
+        let mut at = 1_794_334_920_000_000i64;
+        let mut feed = |rec: &mut Recorder, blocks: usize| {
+            for _ in 0..blocks {
+                at += 100_000;
+                rec.send_wait(Msg::U8 { wall_us: at, data: block.clone() });
+            }
+        };
+        rec.send_wait(Msg::Tune(Tune {
+            t_us: 0,
+            center_hz: 145_500_000.0,
+            dial_hz: 145_500_000.0,
+            list_hz: None,
+            mode: "NFM".into(),
+            name: String::new(),
+            gain_db: None,
+        }));
+        feed(&mut rec, 5);
+        rec.send_wait(Msg::Gate(true));
+        feed(&mut rec, 10);
+        rec.send_wait(Msg::Gate(false));
+        feed(&mut rec, 60);
+        rec.send_wait(Msg::Gate(true));
+        feed(&mut rec, 10);
+        rec.send_wait(Msg::Gate(false));
+        feed(&mut rec, 5);
+        rec.finish();
+
+        let marks = read_marks(&dir);
+        assert_eq!(marks.len(), 2, "two transmissions listed: {marks:?}");
+        let (first, second) = (marks[0].start_ms * 1000, marks[1].start_ms * 1000);
+
+        let mut p = TimeShiftSource::open(&dir, "test".into(), 1).unwrap();
+        let oldest = p.span.0;
+        p.playback_control(&PlaybackCommand::Seek((first - oldest) as f64 / 1e6)).unwrap();
+        let mut buf = vec![Complex32::new(0.0, 0.0); 8192];
+        let t = std::time::Instant::now();
+        let mut reached = false;
+        while t.elapsed() < std::time::Duration::from_millis(3500) {
+            let _ = p.poll_control();
+            p.read(&mut buf).unwrap();
+            if p.cur.position_us() >= second - 600_000 {
+                reached = true;
+                break;
+            }
+        }
+        let pos = p.cur.position_us();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(reached, "still {:.1} s after the first start, the second is {:.1} s after it", (pos - first) as f64 / 1e6, (second - first) as f64 / 1e6);
+        assert!(t.elapsed() >= std::time::Duration::from_millis(1500), "the first one was played out first");
     }
 }

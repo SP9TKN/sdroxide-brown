@@ -68,40 +68,6 @@ pub(in crate::app) fn neighbour(marks: &[Mark], at: f64, forward: bool) -> Optio
     }
 }
 
-/// How far past a transmission's end the playback goes before moving on to the next one: the
-/// tail of the last word, and a moment of quiet to tell the two apart.
-pub(in crate::app) const ADVANCE_TAIL_S: f64 = 0.8;
-/// Past this much more, the position was moved by hand (a step, the timeline), not played out.
-const ADVANCE_WINDOW_S: f64 = 5.0;
-
-/// What to do once the transmission `was` (start, end; Unix seconds) has been playing and the
-/// position is now `at`.
-#[derive(Debug, PartialEq)]
-pub(in crate::app) enum AfterPlayed<'a> {
-    /// Still in it, or not yet past its tail.
-    Wait,
-    /// Played out: go to this one, the next newer in the list.
-    Go(&'a Mark),
-    /// Played out with nothing newer in the list (it plays on, as before), or the position
-    /// was moved away by hand: stop following.
-    Forget,
-}
-
-/// SP9TKN, 2026-11-28: "po zakonczonym odtwarzaniu nagrania odtwarzaj kolejne" - one
-/// transmission, then the next newer one in the list, gaps and hidden ones skipped.
-pub(in crate::app) fn after_played(marks: &[Mark], was: (f64, f64), at: f64) -> AfterPlayed<'_> {
-    if at < was.0 || at > was.1 + ADVANCE_TAIL_S + ADVANCE_WINDOW_S {
-        return AfterPlayed::Forget;
-    }
-    if at < was.1 + ADVANCE_TAIL_S {
-        return AfterPlayed::Wait;
-    }
-    match marks.iter().find(|m| m.start_s > was.0 + 0.01) {
-        Some(m) => AfterPlayed::Go(m),
-        None => AfterPlayed::Forget,
-    }
-}
-
 /// The screen's own state: the list read from disk, what the folder is on.
 #[derive(Default)]
 pub(in crate::app) struct TimeShiftUi {
@@ -133,11 +99,6 @@ pub(in crate::app) struct TimeShiftUi {
     pub(in crate::app) pending: RefCell<Option<TimeShiftConfig>>,
     /// The hold last asked of this tab's playback (see `set_timeshift_hold`).
     hold_sent: Option<bool>,
-    /// The listed transmission the playback is in or has just played (start, end), followed
-    /// so the next newer one plays after it (`after_played`).
-    playing: Option<(f64, f64)>,
-    /// A move on to the next transmission sent, and when: not repeated while the seek lands.
-    advanced: Option<Instant>,
 }
 
 /// `12.3 GB`, `640 MB`.
@@ -268,7 +229,6 @@ impl SdroxideApp {
             .timeshift_ui
             .drag_window
             .unwrap_or_else(|| window(total, st.position_s.clamp(0.0, total), self.timeshift_ui.zoom));
-        self.follow_transmissions(oldest, total, at, st.paused, cmds);
 
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(tr!("timeshift-strip-label")).strong().color(crate::theme::ALERT()));
@@ -368,34 +328,6 @@ impl SdroxideApp {
         }
         if let Some(f) = &st.fault {
             ui.label(RichText::new(f).size(10.5).color(crate::theme::ALERT()));
-        }
-    }
-
-    /// One transmission played, then the next newer in the list (SP9TKN, 2026-11-28).
-    fn follow_transmissions(&mut self, oldest: f64, total: f64, at: f64, paused: bool, cmds: &mut Vec<Command>) {
-        let ts = &mut self.timeshift_ui;
-        if ts.advanced.is_some_and(|t| t.elapsed() < Duration::from_millis(2000)) {
-            return; // the last move is still landing
-        }
-        ts.advanced = None;
-        if let Some(m) = ts.marks.iter().find(|m| at >= m.start_s && at <= m.end_s) {
-            ts.playing = Some((m.start_s, m.end_s));
-            return;
-        }
-        let Some(was) = ts.playing else { return };
-        if paused || ts.scrub.is_some() || ts.drag_window.is_some() {
-            return;
-        }
-        match after_played(&ts.marks, was, at) {
-            AfterPlayed::Wait => {}
-            AfterPlayed::Forget => ts.playing = None,
-            AfterPlayed::Go(next) => {
-                let start = next.start_s;
-                cmds.push(Command::Playback(PlaybackCommand::Seek((start - oldest - 0.5).clamp(0.0, total))));
-                ts.playing = None;
-                ts.advanced = Some(Instant::now());
-                ts.scroll_to = Some((start, Instant::now()));
-            }
         }
     }
 
@@ -844,23 +776,6 @@ mod tests {
         // ...and from just after its start, to the one before.
         assert_eq!(neighbour(&marks, 10.5, false).map(|m| m.start_s), Some(1.0));
         assert_eq!(neighbour(&marks, 1.5, false), None);
-    }
-
-    /// SP9TKN, 2026-11-28: one transmission, then the next newer one in the list.
-    #[test]
-    fn a_played_transmission_goes_on_to_the_next_newer_one() {
-        let marks = parse_marks("1000\t3000\t145500000\tA\n10000\t12500\t145500000\tB\n20000\t21000\t438125000\tC\n");
-        let a = (1.0, 3.0);
-        // Still in it, and in its tail: wait.
-        assert_eq!(after_played(&marks, a, 2.5), AfterPlayed::Wait);
-        assert_eq!(after_played(&marks, a, 3.5), AfterPlayed::Wait);
-        // Played out: the next newer, B, skipping the gap.
-        assert!(matches!(after_played(&marks, a, 3.9), AfterPlayed::Go(m) if m.name == "B"));
-        // After the newest, C: nothing newer, it plays on as before.
-        assert_eq!(after_played(&marks, (20.0, 21.0), 21.9), AfterPlayed::Forget);
-        // Moved away by hand - far ahead, or back before it: stop following.
-        assert_eq!(after_played(&marks, a, 30.0), AfterPlayed::Forget);
-        assert_eq!(after_played(&marks, a, 0.5), AfterPlayed::Forget);
     }
 
     #[test]
