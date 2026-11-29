@@ -101,6 +101,16 @@ pub(in crate::app) struct TimeShiftUi {
     hold_sent: Option<bool>,
 }
 
+/// The list's height in points: from about two rows up to the window's height less a little,
+/// so the bar under it can always be caught again.
+fn list_height(wanted: f32, window_h: f32) -> f32 {
+    let most = (window_h - 120.0).max(LIST_MIN_H);
+    if wanted.is_finite() { wanted.clamp(LIST_MIN_H, most) } else { crate::view::timeshift_list_default().min(most) }
+}
+
+/// About two rows of the list.
+const LIST_MIN_H: f32 = 40.0;
+
 /// `12.3 GB`, `640 MB`.
 fn size(bytes: f64) -> String {
     if bytes >= 1e9 { format!("{:.1} GB", bytes / 1e9) } else { format!("{:.0} MB", bytes / 1e6) }
@@ -460,6 +470,7 @@ impl SdroxideApp {
         use crate::theme::ThemedScroll;
         const ROW: f32 = 18.0;
         let (a, b) = (oldest + win.0, oldest + win.1);
+        let list_h = list_height(self.view.timeshift_list_h, ui.ctx().content_rect().height());
         let ts = &mut self.timeshift_ui;
         let rows: Vec<usize> =
             (0..ts.marks.len()).rev().filter(|&i| ts.marks[i].end_s >= a && ts.marks[i].start_s <= b).collect();
@@ -467,7 +478,7 @@ impl SdroxideApp {
             ui.label(RichText::new(tr!("timeshift-list-empty")).size(10.5).color(crate::theme::gray(140)));
             return;
         }
-        let mut area = egui::ScrollArea::vertical().id_salt("timeshift-list").max_height(180.0).auto_shrink([false, true]);
+        let mut area = egui::ScrollArea::vertical().id_salt("timeshift-list").max_height(list_h).auto_shrink([false, true]);
         // One mark only, a frame, where the timeline's line is: the transmission
         // playing, or between transmissions the nearest one. For a moment after a
         // click on the timeline or on a row, the one nearest the click instead,
@@ -497,7 +508,7 @@ impl SdroxideApp {
             // Centred after a click; otherwise brought into sight only when the
             // frame moves on and has gone out of it, so a list being browsed stays put.
             if ts.scroll_to.is_some() || (moved && out_of_sight) {
-                area = area.vertical_scroll_offset((top - 90.0 + ROW / 2.0).max(0.0));
+                area = area.vertical_scroll_offset((top - list_h / 2.0 + ROW / 2.0).max(0.0));
             }
             ts.framed = Some(start);
         }
@@ -558,6 +569,20 @@ impl SdroxideApp {
         ts.list_view = Some((out.state.offset.y, out.inner_rect.height()));
         if let Some(start) = clicked {
             ts.scroll_to = Some((start, Instant::now()));
+        }
+        // The bar under the list (SP9TKN, 2026-11-29): drag it to make the list taller or
+        // shorter, so the waterfall and a decoder below get the rest. Up shrinks what is shown;
+        // down grows it only while the list fills its height (a short list has nothing more
+        // to show, and its height is kept for when it has).
+        let shown = out.inner_rect.height();
+        let bar = crate::chrome::split_handle(ui, egui::vec2(ui.available_width(), 7.0), None);
+        if bar.dragged() {
+            let d = bar.drag_delta().y;
+            let full = shown + 0.5 >= list_h;
+            if d < 0.0 || full {
+                let from = if full { list_h } else { shown };
+                self.view.timeshift_list_h = list_height(from + d, ui.ctx().content_rect().height());
+            }
         }
     }
 
@@ -776,6 +801,16 @@ mod tests {
         // ...and from just after its start, to the one before.
         assert_eq!(neighbour(&marks, 10.5, false).map(|m| m.start_s), Some(1.0));
         assert_eq!(neighbour(&marks, 1.5, false), None);
+    }
+
+    /// SP9TKN, 2026-11-29: the bar under the list keeps it between two rows and the window.
+    #[test]
+    fn the_list_height_stays_between_two_rows_and_the_window() {
+        assert_eq!(list_height(300.0, 1000.0), 300.0);
+        assert_eq!(list_height(5.0, 1000.0), LIST_MIN_H, "never less than two rows");
+        assert_eq!(list_height(5000.0, 1000.0), 880.0, "never past the window");
+        assert_eq!(list_height(f32::NAN, 1000.0), 180.0, "a broken value: the old height");
+        assert_eq!(list_height(300.0, 100.0), LIST_MIN_H, "a tiny window: two rows still");
     }
 
     #[test]

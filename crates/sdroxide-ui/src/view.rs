@@ -230,6 +230,10 @@ pub struct ViewState {
     /// the aircraft map. User-draggable.
     #[serde(default = "hfdl_split_default")]
     pub hfdl_split_fraction: f32,
+    /// Height in points of the I/Q buffer's list of transmissions, set with the bar under it,
+    /// so a decoder below (SSTV) gets the room it needs (SP9TKN, 2026-11-29). Per tab.
+    #[serde(default = "timeshift_list_default")]
+    pub timeshift_list_h: f32,
     /// Fraction of the QSO area's height given to the world map; the rest is the
     /// station card + transcript + buttons. User-draggable.
     ///
@@ -618,6 +622,7 @@ impl Default for ViewState {
             ais_split_fraction: ais_split_default(),
             ais_card_fraction: ais_card_default(),
             hfdl_split_fraction: hfdl_split_default(),
+            timeshift_list_h: timeshift_list_default(),
             digi_map_fraction: 0.6,
             digi_pane: 0,
             sstv_tx_fraction: 0.38,
@@ -845,6 +850,11 @@ fn ais_card_default() -> f32 {
 /// payload, where the map holds only a square and a flight number per aircraft.
 fn hfdl_split_default() -> f32 {
     0.5
+}
+
+/// Default for [`ViewState::timeshift_list_h`]: the list's height before it could be set.
+pub(crate) fn timeshift_list_default() -> f32 {
+    180.0
 }
 
 /// Default for [`ViewState::js8_split_fraction`].
