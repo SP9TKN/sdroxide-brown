@@ -119,35 +119,36 @@ the original are in [BUILD-WINDOWS.md](BUILD-WINDOWS.md).
 
 ## Part of the SP9TKN SDR scanner
 
-SDR Oxide, CYD-Monitor and an Ulanzi dial work together as one two-band scanner: SDR Oxide listens, the CYD panel and a web page show what it hears, and the dial controls it like the knob of a radio.
+SDR Oxide, WS-Monitor and an Ulanzi dial work together as one two-band scanner: SDR Oxide listens, the 7" panel and a web page show what it hears, and the dial controls it like the knob of a radio. Until 28 November 2026 the CYD-Monitor server and its 2.8" panel did this job; they still work on their own.
 
 | Project | Role |
 |---|---|
-| [SDR Oxide — SP9TKN build](https://github.com/SP9TKN/sdroxide-brown) **← you are here** | the receiver: two SDRs (2 m and 70 cm) scanning memory channels; the patches add scanner control over rigctld and the audio after squelch over TCI |
-| [CYD-Monitor](https://github.com/SP9TKN/cyd-monitor) — server | reads SDR Oxide and drives the panel, the web page and the dial |
-| [CYD-Monitor](https://github.com/SP9TKN/cyd-monitor) — panel | ESP32 "Cheap Yellow Display": scanner page with START / STOP / MUTE / NEXT, pops up on a transmission |
+| [SDR Oxide — SP9TKN build](https://github.com/SP9TKN/sdroxide-brown) **← you are here** | the receiver: two SDRs (2 m and 70 cm) scanning memory channels; the patches add scanner control over rigctld, the audio after squelch over TCI and the I/Q buffer |
+| [WS-Monitor](https://github.com/SP9TKN/waveshare-monitor) — server | reads SDR Oxide and drives the panel, the scanner web page and the dial |
+| [WS-Monitor](https://github.com/SP9TKN/waveshare-monitor) — panel | Waveshare ESP32-S3 7" touch display: scanner screen with spectrum, waterfall, START / STOP / NEXT / MUTE and the I/Q buffer; a bubble with the channel on every transmission, on every screen but settings |
 | [Ulanzi plugin](https://github.com/SP9TKN/cyd-monitor/tree/main/ulanzi-plugin) | Ulanzi Studio plugin for the D100H dial: tuning, radio select, scan, memories, filter width, zoom |
+| [CYD-Monitor](https://github.com/SP9TKN/cyd-monitor) | the earlier 2.8" ESP32 "Cheap Yellow Display" panel and its server, which did the same until 28 November 2026 |
 
-![The scanner's web page served by the CYD-Monitor server: both SDR Oxide radios with spectrum, waterfall and the channel list.](docs/images/web-scanner-desktop.png)
-*The scanner's web page served by the CYD-Monitor server: both SDR Oxide radios with spectrum, waterfall and the channel list.*
+![The scanner's web page: both SDR Oxide radios with spectrum, waterfall and the channel list.](docs/images/web-scanner-desktop.png)
+*The scanner's web page, served by the WS-Monitor server (before 28 November 2026 by CYD-Monitor): both SDR Oxide radios with spectrum, waterfall and the channel list.*
 
 ```mermaid
 flowchart LR
     S1["SDR receiver<br/>2 m"]
     S2["SDR receiver<br/>70 cm"]
     DIAL["Ulanzi D100H dial"]
-    CYD["CYD panel<br/>scanner page"]
+    WS["WS-Monitor panel<br/>7 in, scanner screen"]
     WEB["web page<br/>phone / PC"]
     subgraph PC["Windows PC"]
         OX["SDR Oxide<br/>SP9TKN build"]
-        SRV["CYD-Monitor server"]
+        SRV["WS-Monitor server"]
         ST["Ulanzi Studio<br/>+ SDR Oxide plugin"]
     end
     S1 --> OX
     S2 --> OX
     OX <-->|"rigctld: state, commands"| SRV
     OX -->|"TCI: I/Q, audio"| SRV
-    SRV <-->|"Wi-Fi"| CYD
+    SRV <-->|"Wi-Fi"| WS
     SRV <-->|"HTTP"| WEB
     DIAL -->|"USB"| ST
     ST -->|"HTTP"| SRV
@@ -157,12 +158,13 @@ flowchart LR
 
 1. **SDR Oxide** runs two receivers, *SDR 2M* and *SDR 70CM*, each scanning its own memory channels. Each radio has a
    built-in Hamlib **rigctld** server and a **TCI** server on localhost. The SP9TKN patches add what a remote scanner
-   needs: start / stop / next, memory recall, skipping channels, squelch and filter width over rigctld, and the audio
-   after squelch over TCI.
-2. The **CYD-Monitor server** asks rigctld several times a second for the frequency and the level. A frequency that
-   stays put with the level above squelch is a transmission: the **CYD panel** jumps from the desktop mirror to the
-   scanner page (channel name from SDR Oxide's memories, frequency, level) and returns a second after it ends.
-   START, STOP, MUTE and NEXT on the panel go back to SDR Oxide.
+   needs: start / stop / next, memory recall, skipping channels, squelch and filter width over rigctld, the audio
+   after squelch over TCI, and an I/Q buffer that keeps the last transmissions for replay.
+2. The **WS-Monitor server** asks rigctld several times a second for the frequency and the level. A frequency that
+   stays put with the level above squelch is a transmission: the **7" panel** shows a bubble with the radio, the
+   channel name from SDR Oxide's memories and the frequency, on every screen but settings. Its scanner screen has both
+   radios with spectrum and waterfall, START / STOP / NEXT / MUTE, and the I/Q buffer with a coloured timeline of the
+   transmissions.
 3. The same server serves a **web page** for a phone or a PC on the home network: both radios with spectrum and
    waterfall from the TCI I/Q stream, the channel list, scanner controls and the scanner audio in the browser, also
    in the background on Android.
@@ -170,8 +172,8 @@ flowchart LR
    With SDR Oxide in front, the knob tunes the selected radio and the buttons pick the radio, start and stop the
    scan, step through the memories and change the filter width; with any other window in front, the same controls
    are media keys and the Windows volume.
-5. The CYD panel is shared with the [SP9TKN APRS station](https://github.com/SP9TKN/cyd-monitor#part-of-the-sp9tkn-aprs-station):
-   it shows the station screen until the scanner hears something.
+5. Between transmissions the panel mirrors the PC desktop; at the author's station that is the
+   [SP9TKN APRS station](https://github.com/SP9TKN/cyd-monitor#part-of-the-sp9tkn-aprs-station).
 
 <!-- ecosystem:sdr:end -->
 
