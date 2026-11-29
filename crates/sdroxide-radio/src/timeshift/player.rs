@@ -36,11 +36,15 @@ const ADVANCE_TAIL_US: i64 = 800_000;
 const ADVANCE_WINDOW_US: i64 = 5_000_000;
 /// The next transmission starts this much before it, as a click on its row does.
 const ADVANCE_LEAD_US: i64 = 500_000;
-/// The most a read hands out, in seconds of signal (SP9TKN, 2026-11-29). The waterfall's rows
-/// are clocked by the wall clock; a whole engine buffer at once (16384 samples, 0.13 s at
-/// 125 kS/s) left several rows running with the same signal and then a jump, while the noise
-/// and the time marks went on smoothly. Small pieces, paced as before, move the signal as live.
-const PIECE_S: f64 = 0.02;
+/// The most a read hands out, in seconds of signal (SP9TKN, 2026-11-29): what the RTL-SDR hands
+/// the engine live, one 16 KiB USB transfer (8192 samples at 250 kS/s, 32.8 ms).
+///
+/// A whole engine buffer at once (16384 samples, 0.13 s at 125 kS/s) sent 7 frames a second
+/// with 8 waterfall rows each: the picture moved in jumps. 20 ms pieces (sp9tkn.40) sent 1 and
+/// 2 rows by turns, an uneven step the user saw as flicker; measured on his buffer, the rows
+/// themselves were the same at every piece size, only the cadence changed. The live dongle's
+/// own block gives two rows a frame, steadily, as the live tabs show it.
+const PIECE_S: f64 = 8192.0 / 250_000.0;
 
 /// How often the position is checked against the list, and the list read again.
 const FOLLOW_EVERY: Duration = Duration::from_millis(200);
@@ -61,7 +65,7 @@ enum AfterPlayed {
 
 /// Samples in one piece handed out (see [`PIECE_S`]); never less than a small block.
 fn piece_len(rate: f64) -> usize {
-    ((rate * PIECE_S) as usize).max(256)
+    ((rate * PIECE_S).round() as usize).max(256)
 }
 
 /// SP9TKN, 2026-11-28: "po zakonczonym odtwarzaniu nagrania odtwarzaj kolejne" - one
@@ -108,6 +112,8 @@ pub struct TimeShiftSource {
     /// The listed transmission the playback is in or has just played, followed so the next
     /// newer one plays after it.
     playing: Option<(i64, i64)>,
+    /// The most samples one read hands out (see [`PIECE_S`]).
+    piece: usize,
 }
 
 impl TimeShiftSource {
@@ -146,6 +152,7 @@ impl TimeShiftSource {
             marks_at: None,
             follow_at: Instant::now(),
             playing: None,
+            piece: piece_len(rate),
         };
         src.take_tunes(true);
         Ok(src)
@@ -277,7 +284,7 @@ impl IqSource for TimeShiftSource {
             return Ok(0);
         }
         self.scratch.clear();
-        let piece = buf.len().min(piece_len(self.rate));
+        let piece = buf.len().min(self.piece);
         match self.cur.read(piece, &mut self.scratch) {
             Ok(Step::Samples(n)) => {
                 for (s, p) in buf[..n].iter_mut().zip(self.scratch.chunks_exact(2)) {
@@ -376,12 +383,12 @@ impl IqSource for TimeShiftSource {
 mod follow_tests {
     use super::{AfterPlayed, after_played, piece_len};
 
-    /// SP9TKN, 2026-11-29: the signal in pieces of about 20 ms, not whole engine buffers.
+    /// SP9TKN, 2026-11-29: the signal in the live dongle's pieces, not whole engine buffers.
     #[test]
     fn the_playback_hands_out_small_pieces() {
-        assert_eq!(piece_len(125_000.0), 2500);
-        assert_eq!(piece_len(250_000.0), 5000);
-        assert_eq!(piece_len(8_000.0), 256, "never a tiny piece");
+        assert_eq!(piece_len(125_000.0), 4096);
+        assert_eq!(piece_len(250_000.0), 8192, "as the dongle hands it out live");
+        assert_eq!(piece_len(1_000.0), 256, "never a tiny piece");
     }
 
     /// SP9TKN, 2026-11-28: one transmission, then the next newer one in the list.
@@ -477,5 +484,219 @@ mod follow_tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(reached, "still {:.1} s after the first start, the second is {:.1} s after it", (pos - first) as f64 / 1e6, (second - first) as f64 / 1e6);
         assert!(t.elapsed() >= std::time::Duration::from_millis(1500), "the first one was played out first");
+    }
+}
+
+
+#[cfg(test)]
+mod spectrum_probe {
+    use super::TimeShiftSource;
+    use crate::timeshift::format::Tune;
+    use crate::timeshift::recorder::{Msg, RecConfig, Recorder};
+    use sdroxide_types::{Command, DeviceCaps, SpectrumConfig};
+    use std::time::{Duration, Instant};
+
+    const RATE: u32 = 125_000;
+    const CENTER: f64 = 438_350_000.0;
+    const TONE: f64 = 438_362_500.0;
+
+    /// Eight seconds of a tone 12.5 kHz above the centre, frequency-modulated a little, on the
+    /// RTL byte grid, with noise.
+    fn record(dir: &std::path::Path) {
+        let _ = std::fs::remove_dir_all(dir);
+        let cfg = RecConfig { dir: dir.to_path_buf(), keep_us: 3_600_000_000, squelch_mode: false, rate_hz: RATE, radio: 1 };
+        let mut rec = Recorder::start(cfg, None).unwrap();
+        rec.send_wait(Msg::Tune(Tune {
+            t_us: 0,
+            center_hz: CENTER,
+            dial_hz: TONE,
+            list_hz: None,
+            mode: "NFM".into(),
+            name: String::new(),
+            gain_db: None,
+        }));
+        let mut at = 1_794_334_920_000_000i64;
+        let mut phase = 0.0f64;
+        let mut seed = 12345u32;
+        let mut n = 0u64;
+        for _ in 0..80 {
+            let mut data = Vec::with_capacity(2 * 12_500);
+            for _ in 0..12_500 {
+                let t = n as f64 / RATE as f64;
+                let f = (TONE - CENTER) + 2000.0 * (2.0 * std::f64::consts::PI * 700.0 * t).sin();
+                phase += 2.0 * std::f64::consts::PI * f / RATE as f64;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let nz = ((seed >> 24) as f64 - 128.0) / 32.0;
+                let i = 127.5 + 30.0 * phase.cos() + nz;
+                let q = 127.5 + 30.0 * phase.sin() - nz;
+                data.push(i.round().clamp(0.0, 255.0) as u8);
+                data.push(q.round().clamp(0.0, 255.0) as u8);
+                n += 1;
+            }
+            at += 100_000;
+            rec.send_wait(Msg::U8 { wall_us: at, data });
+        }
+        rec.finish();
+    }
+
+    fn probe(dir: &std::path::Path, piece: usize) -> String {
+        let mut src = TimeShiftSource::open(dir, "probe".into(), 1).unwrap();
+        src.piece = piece;
+        // From the start, not three seconds before the end.
+        let oldest = src.span.0;
+        let _ = oldest;
+        let caps = DeviceCaps {
+            driver: "timeshift".into(),
+            label: "probe".into(),
+            rx_channels: 1,
+            sample_rates: vec![RATE as f64],
+            freq_ranges_rx: vec![(0.0, 6e9)],
+            ..DeviceCaps::default()
+        };
+        let mut h = crate::start_engine(
+            Box::new(src),
+            caps,
+            crate::EngineConfig { remember_session: false, ..Default::default() },
+        );
+        let thread = h.thread.take();
+        h.cmd_tx.send(Command::Playback(sdroxide_types::PlaybackCommand::Seek(0.5))).unwrap();
+        h.cmd_tx
+            .send(Command::SetSpectrumCfg(SpectrumConfig {
+                fft_size: 8192,
+                display_bins: 1024,
+                rows_per_sec: 60,
+                db_floor: -120.0,
+                db_ceil: 0.0,
+                viewport: Some((TONE - 4820.0, TONE + 4820.0)),
+                fps: 60,
+                avg_tc: 0.0,
+            }))
+            .unwrap();
+        // Settle, then watch three seconds.
+        let t0 = Instant::now();
+        let mut widths = Vec::new();
+        let mut rows = Vec::new();
+        let mut last_seq = None;
+        while t0.elapsed() < Duration::from_millis(4000) {
+            if h.spectrum_out.update() {
+                let f = h.spectrum_out.output_buffer();
+                if t0.elapsed() > Duration::from_millis(1000) && last_seq != Some(f.seq) && !f.bins.is_empty() {
+                    last_seq = Some(f.seq);
+                    let peak = *f.bins.iter().max().unwrap();
+                    let w = f.bins.iter().filter(|&&b| b as i32 >= peak as i32 - 40).count();
+                    widths.push(w);
+                    rows.push(f.rows.len() / f.bins.len().max(1));
+                }
+            }
+            while h.event_rx.try_recv().is_ok() {}
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        drop(h.cmd_tx);
+        if let Some(t) = thread {
+            let _ = t.join();
+        }
+        let jumps = widths.windows(2).filter(|w| {
+            let (a, b) = (w[0] as f64, w[1] as f64);
+            a.max(b) > 1.5 * a.min(b).max(1.0)
+        }).count();
+        format!(
+            "piece {piece}: {} frames, tone width min {} max {}, jumps over 1.5x {}, rows per frame {:?}, widths {:?}",
+            widths.len(),
+            widths.iter().min().unwrap_or(&0),
+            widths.iter().max().unwrap_or(&0),
+            jumps,
+            &rows[..rows.len().min(30)],
+            &widths[..widths.len().min(40)],
+        )
+    }
+
+    /// The same on a real buffer, read only: PROBE_DIR, PROBE_START_MS, PROBE_DIAL_HZ.
+    #[test]
+    #[ignore]
+    fn probe_real_buffer_per_piece() {
+        let dir = std::path::PathBuf::from(std::env::var("PROBE_DIR").unwrap());
+        let start_ms: i64 = std::env::var("PROBE_START_MS").unwrap().parse().unwrap();
+        let dial: f64 = std::env::var("PROBE_DIAL_HZ").unwrap().parse().unwrap();
+        for piece in [2500usize, 16384] {
+            let mut src = TimeShiftSource::open(&dir, "probe".into(), 1).unwrap();
+            src.piece = piece;
+            let seek = (start_ms * 1000 - src.span.0) as f64 / 1e6 + 2.0;
+            let caps = DeviceCaps {
+                driver: "timeshift".into(),
+                label: "probe".into(),
+                rx_channels: 1,
+                sample_rates: vec![src.rate],
+                freq_ranges_rx: vec![(0.0, 6e9)],
+                ..DeviceCaps::default()
+            };
+            let mut h = crate::start_engine(
+                Box::new(src),
+                caps,
+                crate::EngineConfig { remember_session: false, ..Default::default() },
+            );
+            let thread = h.thread.take();
+            h.cmd_tx.send(Command::Playback(sdroxide_types::PlaybackCommand::Seek(seek))).unwrap();
+            h.cmd_tx
+                .send(Command::SetSpectrumCfg(SpectrumConfig {
+                    fft_size: 8192,
+                    display_bins: 1024,
+                    rows_per_sec: 60,
+                    db_floor: -120.0,
+                    db_ceil: 0.0,
+                    viewport: Some((dial - 4820.0, dial + 4820.0)),
+                    fps: 60,
+                    avg_tc: 0.0,
+                }))
+                .unwrap();
+            let t0 = Instant::now();
+            let mut widths = Vec::new();
+            let mut row_widths = Vec::new();
+            let mut last_seq = None;
+            while t0.elapsed() < Duration::from_millis(5000) {
+                if h.spectrum_out.update() {
+                    let f = h.spectrum_out.output_buffer();
+                    if t0.elapsed() > Duration::from_millis(1500) && last_seq != Some(f.seq) && !f.bins.is_empty() {
+                        last_seq = Some(f.seq);
+                        let wid = |b: &[u8]| {
+                            let peak = *b.iter().max().unwrap() as i32;
+                            b.iter().filter(|&&x| x as i32 >= peak - 40).count()
+                        };
+                        widths.push(wid(&f.bins));
+                        for r in f.rows.chunks_exact(f.bins.len()) {
+                            row_widths.push(wid(r));
+                        }
+                    }
+                }
+                while h.event_rx.try_recv().is_ok() {}
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            drop(h.cmd_tx);
+            if let Some(t) = thread {
+                let _ = t.join();
+            }
+            let jumps = |v: &[usize]| {
+                v.windows(2).filter(|w| (w[0] as f64).max(w[1] as f64) > 1.5 * (w[0] as f64).min(w[1] as f64).max(1.0)).count()
+            };
+            eprintln!(
+                "PROBE real piece {piece}: {} frames, trace jumps {} ; {} rows, row jumps {} ; trace {:?} ; rows {:?}",
+                widths.len(),
+                jumps(&widths),
+                row_widths.len(),
+                jumps(&row_widths),
+                &widths[..widths.len().min(40)],
+                &row_widths[..row_widths.len().min(60)],
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_spectrum_per_piece() {
+        let dir = std::env::temp_dir().join(format!("sdroxide-ts-probe-{}", std::process::id()));
+        record(&dir);
+        for piece in [2500usize, 4096, 16384] {
+            eprintln!("PROBE {}", probe(&dir, piece));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
