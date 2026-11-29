@@ -19970,6 +19970,10 @@ impl Engine {
             crate::deaf_watch::Deaf::Collapsed { power_dbfs, baseline_dbfs } => format!(
                 "its own noise fell to {power_dbfs:.1} dBFS from {baseline_dbfs:.1} dBFS"
             ),
+            crate::deaf_watch::Deaf::UnderFloor { power_dbfs, floor_dbfs } => format!(
+                "its own noise is {power_dbfs:.1} dBFS, far under its lowest working level \
+                 {floor_dbfs:.1} dBFS, and nothing was heard"
+            ),
         };
         warn!(
             "deaf watch: {what} — reopening the dongle ({})",

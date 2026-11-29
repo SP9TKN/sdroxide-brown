@@ -21,7 +21,18 @@
 //!   dongle's 250 kHz lift the baseline, and ordinary quiet then reads as a
 //!   collapse. The engine writes it to the log and leaves the dongle alone; the
 //!   silence rule is the one that reopens.
+//! - **Under its own floor** (SP9TKN, 2026-11-29). At 14:18 the 2 m dongle went
+//!   deaf again: its raw power fell to a flat -46.5 dBFS, where in 117 normal
+//!   readings since 26.11 it had never been under -32.5, and the scanner heard
+//!   nothing. The silence rule would have waited half an hour, and one noise
+//!   blip started it over. So the radio's normal floor is learned, per gain, as
+//!   the lowest mean raw power of the recent minutes in which it heard
+//!   something; raw power [`FLOOR_MARGIN_DB`] under that floor with nothing
+//!   heard, for [`UNDER_FOR`], reopens the dongle. Unlike the baseline above it
+//!   is never lifted by strong signals — it is the *lowest* level a working
+//!   dongle showed — so the night of 25/26.11 does not trip it.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::Complex32;
@@ -40,6 +51,16 @@ const BASELINE_TAU_SECS: f64 = 300.0;
 const COLLAPSE_RATIO: f64 = 1.0 / 16.0;
 /// For this long without a break.
 pub(crate) const COLLAPSE_FOR: Duration = Duration::from_secs(60);
+/// Under the normal floor by this much (8 dB) counts as deaf...
+pub(crate) const FLOOR_MARGIN_DB: f64 = 8.0;
+/// ...for this long, with nothing heard for as long.
+pub(crate) const UNDER_FOR: Duration = Duration::from_secs(3 * 60);
+/// The longest the under-the-floor rule backs off to after reopens that did not help.
+const UNDER_MAX: Duration = Duration::from_secs(60 * 60);
+/// Minutes that heard something, kept per gain to learn the floor from (a day of them)...
+const FLOOR_MINUTES: usize = 24 * 60;
+/// ...and how many there have to be before the floor is trusted.
+const FLOOR_MIN_MINUTES: usize = 10;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Deaf {
@@ -47,6 +68,9 @@ pub(crate) enum Deaf {
     Silent(Duration),
     /// Raw power at this many dB under its baseline for [`COLLAPSE_FOR`].
     Collapsed { power_dbfs: f64, baseline_dbfs: f64 },
+    /// Raw power [`FLOOR_MARGIN_DB`] under the lowest level of a working minute, with nothing
+    /// heard, for [`UNDER_FOR`] (or longer, after reopens that did not help).
+    UnderFloor { power_dbfs: f64, floor_dbfs: f64 },
 }
 
 pub(crate) struct DeafWatch {
@@ -62,6 +86,17 @@ pub(crate) struct DeafWatch {
     last_heard: Instant,
     /// Backoff on top of the band's own limit, after reopens that found nothing.
     backoff: u32,
+    /// Per gain (half dB steps): the mean raw power of each recent minute in which the radio
+    /// heard something. The lowest is its normal floor.
+    floors: Vec<(i32, VecDeque<f64>)>,
+    minute_sum: f64,
+    minute_n: u32,
+    minute_from: Option<Instant>,
+    heard_in_minute: bool,
+    /// Since when raw power has been under the floor by the margin.
+    under_since: Option<Instant>,
+    /// Reopens by the floor rule that have not been followed by a working minute.
+    under_backoff: u32,
 }
 
 fn dbfs(p: f64) -> f64 {
@@ -81,6 +116,13 @@ impl DeafWatch {
             low_since: None,
             last_heard: now,
             backoff: 0,
+            floors: Vec::new(),
+            minute_sum: 0.0,
+            minute_n: 0,
+            minute_from: None,
+            heard_in_minute: false,
+            under_since: None,
+            under_backoff: 0,
         }
     }
 
@@ -96,6 +138,60 @@ impl DeafWatch {
     pub(crate) fn heard(&mut self, now: Instant) {
         self.last_heard = now;
         self.backoff = 0;
+        self.heard_in_minute = true;
+    }
+
+    fn gain_key(&self) -> i32 {
+        self.gain.map_or(i32::MIN, |g| (g * 2.0).round() as i32)
+    }
+
+    /// The normal floor at the gain now, once enough working minutes are known.
+    fn floor(&self) -> Option<f64> {
+        let key = self.gain_key();
+        let (_, ring) = self.floors.iter().find(|(g, _)| *g == key)?;
+        (ring.len() >= FLOOR_MIN_MINUTES).then(|| ring.iter().copied().fold(f64::INFINITY, f64::min))
+    }
+
+    fn under_limit(&self) -> Duration {
+        (UNDER_FOR * 2u32.saturating_pow(self.under_backoff)).min(UNDER_MAX)
+    }
+
+    /// One whole second's raw power `p`: the minute it belongs to, and whether it is under the
+    /// floor. A minute teaches the floor only if something was heard in it and it was not
+    /// itself under the floor, so a deaf stretch with a noise blip cannot drag it down.
+    fn judge_floor(&mut self, now: Instant, p: f64) {
+        let margin = 10f64.powf(-FLOOR_MARGIN_DB / 10.0);
+        let from = *self.minute_from.get_or_insert(now);
+        self.minute_sum += p;
+        self.minute_n += 1;
+        if now.saturating_duration_since(from) >= Duration::from_secs(60) {
+            let mean = self.minute_sum / self.minute_n as f64;
+            if self.heard_in_minute && self.floor().is_none_or(|f| mean >= f * margin) {
+                let key = self.gain_key();
+                let ring = match self.floors.iter().position(|(g, _)| *g == key) {
+                    Some(i) => &mut self.floors[i].1,
+                    None => {
+                        self.floors.push((key, VecDeque::new()));
+                        &mut self.floors.last_mut().expect("just pushed").1
+                    }
+                };
+                if ring.len() == FLOOR_MINUTES {
+                    ring.pop_front();
+                }
+                ring.push_back(mean);
+                self.under_backoff = 0;
+            }
+            self.minute_sum = 0.0;
+            self.minute_n = 0;
+            self.minute_from = Some(now);
+            self.heard_in_minute = false;
+        }
+        match self.floor() {
+            Some(f) if p < f * margin => {
+                self.under_since.get_or_insert(now);
+            }
+            _ => self.under_since = None,
+        }
     }
 
     fn silence_limit(&self, scanning: bool) -> Duration {
@@ -119,6 +215,8 @@ impl DeafWatch {
         if gain_moved {
             self.gain = gain;
             self.relearn();
+            // Another gain has its own floor; this stretch is judged afresh against it.
+            self.under_since = None;
         }
         let from = *self.second_from.get_or_insert(now);
         if now.saturating_duration_since(from) >= Duration::from_secs(1) && self.n > 0 {
@@ -128,6 +226,13 @@ impl DeafWatch {
             self.second_from = Some(now);
             self.last_power = Some(p);
             self.judge_power(now, p);
+            self.judge_floor(now, p);
+        }
+        if let (Some(since), Some(f), Some(p)) = (self.under_since, self.floor(), self.last_power)
+            && now.saturating_duration_since(since) >= self.under_limit()
+            && now.saturating_duration_since(self.last_heard) >= UNDER_FOR
+        {
+            return Some(Deaf::UnderFloor { power_dbfs: dbfs(p), floor_dbfs: dbfs(f) });
         }
         if let Some(since) = self.low_since
             && now.saturating_duration_since(since) >= COLLAPSE_FOR
@@ -178,6 +283,15 @@ impl DeafWatch {
         if matches!(why, Deaf::Silent(_)) {
             self.backoff = (self.backoff + 1).min(8);
         }
+        if matches!(why, Deaf::UnderFloor { .. }) {
+            self.under_backoff = (self.under_backoff + 1).min(8);
+        }
+        // The floors are the dongle's at each gain, not this session's: kept.
+        self.under_since = None;
+        self.minute_sum = 0.0;
+        self.minute_n = 0;
+        self.minute_from = None;
+        self.heard_in_minute = false;
         self.last_heard = now;
     }
 
@@ -186,8 +300,16 @@ impl DeafWatch {
     pub(crate) fn report(&self, now: Instant, scanning: bool) -> String {
         let p = self.last_power.map_or("-".into(), |p| format!("{:.1} dBFS", dbfs(p)));
         let b = self.baseline.map_or("-".into(), |b| format!("{:.1} dBFS", dbfs(b)));
+        let f = match self.floor() {
+            Some(f) => format!("{:.1} dBFS", dbfs(f)),
+            None => {
+                let key = self.gain_key();
+                let n = self.floors.iter().find(|(g, _)| *g == key).map_or(0, |(_, r)| r.len());
+                format!("learning {n}/{FLOOR_MIN_MINUTES} min")
+            }
+        };
         format!(
-            "raw power {p} (baseline {b}{}), squelch last open {} min ago, limit {} min",
+            "raw power {p} (baseline {b}{}, floor {f}), squelch last open {} min ago, limit {} min",
             if self.learned < LEARN_SECS { ", learning" } else { "" },
             now.saturating_duration_since(self.last_heard).as_secs() / 60,
             self.silence_limit(scanning).as_secs() / 60,
@@ -266,6 +388,91 @@ mod tests {
         // ...then for a full minute.
         let d = run(&mut w, &mut t, 20, 0.005, true);
         assert!(matches!(d, Some(Deaf::Collapsed { .. })), "{d:?}");
+    }
+
+    /// Feeds `secs` seconds at `amp`, the radio hearing something every second.
+    fn run_heard(w: &mut DeafWatch, t: &mut Instant, secs: u64, amp: f32) -> Option<Deaf> {
+        let mut out = None;
+        for _ in 0..secs {
+            w.observe(&noise(amp, 1000));
+            *t += Duration::from_secs(1);
+            w.heard(*t);
+            if let Some(d) = w.tick(*t, Some(35.0), true) {
+                out.get_or_insert(d);
+            }
+        }
+        out
+    }
+
+    /// Feeds `secs` seconds at `amp`, nothing heard, as the engine does: a collapse is only
+    /// noted. The first verdict that reopens, if any.
+    fn run_engine(w: &mut DeafWatch, t: &mut Instant, secs: u64, amp: f32) -> Option<Deaf> {
+        for _ in 0..secs {
+            w.observe(&noise(amp, 1000));
+            *t += Duration::from_secs(1);
+            match w.tick(*t, Some(35.0), true) {
+                Some(Deaf::Collapsed { .. }) => w.collapse_noted(),
+                Some(d) => return Some(d),
+                None => {}
+            }
+        }
+        None
+    }
+
+    /// SP9TKN, 2026-11-29: 14 dB under anything a working dongle showed, nothing heard, for three
+    /// minutes - reopened, and if the reopen did not help, again only after twice as long.
+    #[test]
+    fn a_dongle_far_under_its_own_floor_hearing_nothing_is_reopened_after_three_minutes() {
+        let mut t = Instant::now();
+        let mut w = DeafWatch::new(t);
+        // Twenty working minutes: the floor is learned.
+        assert_eq!(run_heard(&mut w, &mut t, 20 * 60, 0.05), None);
+        // Deaf: 14 dB down, nothing heard. Not yet at two and a half minutes...
+        assert_eq!(run_engine(&mut w, &mut t, 150, 0.01), None);
+        // ...at three.
+        let d = run_engine(&mut w, &mut t, 40, 0.01);
+        assert!(matches!(d, Some(Deaf::UnderFloor { .. })), "{d:?}");
+        w.reopened(t, d.as_ref().unwrap());
+        // Still deaf: the next one waits six minutes, not three.
+        assert_eq!(run_engine(&mut w, &mut t, 5 * 60, 0.01), None);
+        let d = run_engine(&mut w, &mut t, 70, 0.01);
+        assert!(matches!(d, Some(Deaf::UnderFloor { .. })), "{d:?}");
+    }
+
+    /// The night of 25/26.11: strong signals lift the level, then go; the dongle falls back to its
+    /// ordinary quiet, nothing heard for twenty minutes. That is its floor, not under it.
+    #[test]
+    fn ordinary_quiet_after_strong_signals_is_not_under_the_floor() {
+        let mut t = Instant::now();
+        let mut w = DeafWatch::new(t);
+        assert_eq!(run_heard(&mut w, &mut t, 15 * 60, 0.05), None);
+        assert_eq!(run_heard(&mut w, &mut t, 30 * 60, 0.5), None);
+        assert_eq!(run_engine(&mut w, &mut t, 20 * 60, 0.05), None);
+    }
+
+    /// A noise blip heard while deaf does not teach the floor its deaf level.
+    #[test]
+    fn a_blip_heard_while_deaf_does_not_lower_the_floor() {
+        let mut t = Instant::now();
+        let mut w = DeafWatch::new(t);
+        assert_eq!(run_heard(&mut w, &mut t, 20 * 60, 0.05), None);
+        let floor = w.floor().unwrap();
+        // Deaf, with something "heard" every minute.
+        for _ in 0..10 {
+            let _ = run_engine(&mut w, &mut t, 60, 0.01);
+            w.heard(t);
+        }
+        let now = w.floor().unwrap();
+        assert!(now > floor * 0.5, "the floor went from {floor} to {now}");
+    }
+
+    /// Nothing is judged before the floor is known: a dongle deaf from the start is left to the
+    /// silence rule.
+    #[test]
+    fn no_floor_no_verdict() {
+        let mut t = Instant::now();
+        let mut w = DeafWatch::new(t);
+        assert_eq!(run_engine(&mut w, &mut t, 10 * 60, 0.01), None);
     }
 
     #[test]
