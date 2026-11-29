@@ -1257,592 +1257,615 @@ impl eframe::App for SdroxideApp {
         let rx_only = !self.swl_mode()
             && self.state.playback.is_none()
             && self.caps.as_ref().is_some_and(|c| !c.is_transmit_capable());
-        // A recording playing back says so above the waterfall, so it is never
-        // taken for the live band.
-        self.playback_strip(ui, &mut cmds);
-        // Say, once, that an undocked operating panel has nowhere to show in
-        // this mode — otherwise it silently does not appear when the operator
-        // switches to it. Raised once per mode, so dismissing it sticks until
-        // the mode changes; cleared when a mode with a panel comes back.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mode = self.state.rx[0].mode;
-            // Both of the modes with a detachable own panel are named: DSC's and
-            // NAVTEX's, each raised by its own window. The generic Panel module
-            // covers every other one.
-            let unavailable =
-                (self.ui_settings.is_detached(sdroxide_types::DetachableModule::Panel))
-                    && !(mode.has_bottom_panel() || mode == Mode::Cw);
-            if unavailable {
-                if self.panel_undock_notice_mode != Some(mode) {
-                    self.panel_undock_notice_mode = Some(mode);
-                    self.radio_notice =
-                        Some(tr!("frame-no-operating-panel", mode = mode.label()));
+        // SP9TKN, 2026-11-29: while an I/Q buffer plays, its strip and list take no room from
+        // the waterfall and the decoder below (SSTV): the area under the top bar is made that
+        // much taller, with one scroll bar on the right to move it - the bar only, so the wheel
+        // stays the waterfall's and the lists' ("jedna belka w pionie do przewijania").
+        let page_scroll = self.plays_timeshift() && self.state.playback.is_some();
+        let page_h = ui.available_height() + self.timeshift_ui.strip_h + ui.spacing().item_spacing.y;
+        let mut body = |ui: &mut egui::Ui| {
+            // A recording playing back says so above the waterfall, so it is never
+            // taken for the live band.
+            self.playback_strip(ui, &mut cmds);
+            // Say, once, that an undocked operating panel has nowhere to show in
+            // this mode — otherwise it silently does not appear when the operator
+            // switches to it. Raised once per mode, so dismissing it sticks until
+            // the mode changes; cleared when a mode with a panel comes back.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let mode = self.state.rx[0].mode;
+                // Both of the modes with a detachable own panel are named: DSC's and
+                // NAVTEX's, each raised by its own window. The generic Panel module
+                // covers every other one.
+                let unavailable =
+                    (self.ui_settings.is_detached(sdroxide_types::DetachableModule::Panel))
+                        && !(mode.has_bottom_panel() || mode == Mode::Cw);
+                if unavailable {
+                    if self.panel_undock_notice_mode != Some(mode) {
+                        self.panel_undock_notice_mode = Some(mode);
+                        self.radio_notice =
+                            Some(tr!("frame-no-operating-panel", mode = mode.label()));
+                    }
+                } else {
+                    self.panel_undock_notice_mode = None;
                 }
-            } else {
-                self.panel_undock_notice_mode = None;
             }
-        }
-        // The engine's notice first, then another sdroxide on this machine.
-        // The transmit band list: why transmit is off at the dial, then the standing
-        // request to check and confirm the list (never dismissable — it stays
-        // until the operator has confirmed).
-        let tx_msg = self.radio_notice.is_none().then(|| self.tx_band_msg.clone()).flatten();
-        let tx_note = (self.radio_notice.is_none() && tx_msg.is_none())
-            .then(|| self.tx_bands_notice())
-            .flatten();
-        let shown = self
-            .radio_notice
-            .clone()
-            .or_else(|| tx_msg.clone())
-            .or_else(|| tx_note.clone())
-            .or_else(|| self.other_instance.clone());
-        let notice = shown.or_else(|| {
-            (rx_only && !self.rx_only_nudge_dismissed).then(|| {
-                tr!("frame-rx-only-nudge")
-            })
-        });
-        // A refused PTT or TUNE press: big, red, every time — no cap.
-        if let Some(red) = self.tx_press_banner(crate::time::now_unix_f64()) {
-            egui::Frame::new()
-                .fill(crate::theme::ALERT())
-                .inner_margin(egui::Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(format!("⛔ {red}"))
-                            .size(20.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    );
-                });
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-        }
-        // What the digital voice decoder recognises is no warning: a plain line, for
-        // as long as the signal lasts.
-        let dsd_line = notice.as_deref().and_then(|n| n.strip_prefix("DSD: ")).map(str::to_owned);
-        if let Some(text) = dsd_line {
-            egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                ui.label(RichText::new(text).size(15.0).strong());
+            // The engine's notice first, then another sdroxide on this machine.
+            // The transmit band list: why transmit is off at the dial, then the standing
+            // request to check and confirm the list (never dismissable — it stays
+            // until the operator has confirmed).
+            let tx_msg = self.radio_notice.is_none().then(|| self.tx_band_msg.clone()).flatten();
+            let tx_note = (self.radio_notice.is_none() && tx_msg.is_none())
+                .then(|| self.tx_bands_notice())
+                .flatten();
+            let shown = self
+                .radio_notice
+                .clone()
+                .or_else(|| tx_msg.clone())
+                .or_else(|| tx_note.clone())
+                .or_else(|| self.other_instance.clone());
+            let notice = shown.or_else(|| {
+                (rx_only && !self.rx_only_nudge_dismissed).then(|| {
+                    tr!("frame-rx-only-nudge")
+                })
             });
-        } else if let Some(notice) = notice {
-            let (wash, rule, mark, ink) = notice_banner_colors();
-            egui::Frame::new()
-                .fill(wash)
-                .stroke(egui::Stroke::new(1.0, rule))
-                .inner_margin(egui::Margin::symmetric(8, 5))
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("⚠").size(15.0).color(mark));
-                        ui.label(RichText::new(notice).size(13.0).color(ink));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            // ⛔ A TRIPPED SWR GUARD IS NOT DISMISSIBLE, and the
-                            // distinction is the point. Plain "Dismiss" clears
-                            // the banner locally and changes nothing in the
-                            // engine, which for a latch would be the worst of
-                            // both worlds: the warning gone and transmit still
-                            // locked out, with nothing left on screen saying
-                            // why. The latch therefore gets its own button that
-                            // actually clears it in the engine.
-                            if let Some(swr) = self.state.tx.swr_tripped {
-                                if ui
-                                    .button(RichText::new(tr!("frame-acknowledge")).size(13.0))
-                                    .on_hover_text(tr!(
-                                        "frame-re-enables-transmit-after-1",
-                                        swr = format!("{:.1}", swr)
-                                    ))
-                                    .clicked()
-                                {
-                                    cmds.push(Command::ClearSwrTrip);
-                                    self.radio_notice = None;
-                                }
-                            } else {
-                                if tx_note.is_some() {
+            // A refused PTT or TUNE press: big, red, every time — no cap.
+            if let Some(red) = self.tx_press_banner(crate::time::now_unix_f64()) {
+                egui::Frame::new()
+                    .fill(crate::theme::ALERT())
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("⛔ {red}"))
+                                .size(20.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                    });
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            // What the digital voice decoder recognises is no warning: a plain line, for
+            // as long as the signal lasts.
+            let dsd_line = notice.as_deref().and_then(|n| n.strip_prefix("DSD: ")).map(str::to_owned);
+            if let Some(text) = dsd_line {
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+                    ui.label(RichText::new(text).size(15.0).strong());
+                });
+            } else if let Some(notice) = notice {
+                let (wash, rule, mark, ink) = notice_banner_colors();
+                egui::Frame::new()
+                    .fill(wash)
+                    .stroke(egui::Stroke::new(1.0, rule))
+                    .inner_margin(egui::Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("⚠").size(15.0).color(mark));
+                            ui.label(RichText::new(notice).size(13.0).color(ink));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                // ⛔ A TRIPPED SWR GUARD IS NOT DISMISSIBLE, and the
+                                // distinction is the point. Plain "Dismiss" clears
+                                // the banner locally and changes nothing in the
+                                // engine, which for a latch would be the worst of
+                                // both worlds: the warning gone and transmit still
+                                // locked out, with nothing left on screen saying
+                                // why. The latch therefore gets its own button that
+                                // actually clears it in the engine.
+                                if let Some(swr) = self.state.tx.swr_tripped {
                                     if ui
-                                        .button(RichText::new(tr!("tx-bands-check")).size(13.0))
+                                        .button(RichText::new(tr!("frame-acknowledge")).size(13.0))
+                                        .on_hover_text(tr!(
+                                            "frame-re-enables-transmit-after-1",
+                                            swr = format!("{:.1}", swr)
+                                        ))
                                         .clicked()
                                     {
-                                        self.open_radio_settings();
+                                        cmds.push(Command::ClearSwrTrip);
+                                        self.radio_notice = None;
                                     }
-                                } else if ui.small_button(tr!("frame-dismiss")).clicked() {
-                                    self.dismiss_notice();
-                                    if rx_only {
+                                } else {
+                                    if tx_note.is_some() {
+                                        if ui
+                                            .button(RichText::new(tr!("tx-bands-check")).size(13.0))
+                                            .clicked()
+                                        {
+                                            self.open_radio_settings();
+                                        }
+                                    } else if ui.small_button(tr!("frame-dismiss")).clicked() {
+                                        self.dismiss_notice();
+                                        if rx_only {
+                                            self.rx_only_nudge_dismissed = true;
+                                        }
+                                    }
+                                    // Only for a radio that truly cannot transmit:
+                                    // the listening screen is the right shape for
+                                    // it, and nothing is retuned.
+                                    if rx_only
+                                        && ui
+                                            .button(RichText::new(tr!("frame-listening-controls")).size(13.0))
+                                            .on_hover_text(tr!("frame-listening-controls-hint"))
+                                            .clicked()
+                                    {
+                                        if let Some(cfg) = self.radio_cfg.clone() {
+                                            let mut cfg = cfg;
+                                            cfg.hide_tx = true;
+                                            cmds.push(Command::SetRadioConfig {
+                                                cfg: Box::new(cfg.clone()),
+                                                reopen: false,
+                                            });
+                                            self.radio_cfg = Some(cfg);
+                                        }
+                                        // An explicit per-radio choice supersedes
+                                        // the start-in-SWL seed, the same way the
+                                        // Settings switch does.
+                                        self.swl_start = false;
+                                        self.radio_notice = None;
                                         self.rx_only_nudge_dismissed = true;
                                     }
                                 }
-                                // Only for a radio that truly cannot transmit:
-                                // the listening screen is the right shape for
-                                // it, and nothing is retuned.
-                                if rx_only
-                                    && ui
-                                        .button(RichText::new(tr!("frame-listening-controls")).size(13.0))
-                                        .on_hover_text(tr!("frame-listening-controls-hint"))
-                                        .clicked()
-                                {
-                                    if let Some(cfg) = self.radio_cfg.clone() {
-                                        let mut cfg = cfg;
-                                        cfg.hide_tx = true;
-                                        cmds.push(Command::SetRadioConfig {
-                                            cfg: Box::new(cfg.clone()),
-                                            reopen: false,
-                                        });
-                                        self.radio_cfg = Some(cfg);
-                                    }
-                                    // An explicit per-radio choice supersedes
-                                    // the start-in-SWL seed, the same way the
-                                    // Settings switch does.
-                                    self.swl_start = false;
-                                    self.radio_notice = None;
-                                    self.rx_only_nudge_dismissed = true;
-                                }
-                            }
+                            });
                         });
                     });
-                });
-        }
-        // **An update is available.** The fork's own GitHub Releases, so only a
-        // full release lands here — the nightly is a pre-release and asks
-        // nothing. Dismissed for the session; the check itself is the
-        // `check_for_updates` setting.
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(tag) = self.update.latest.clone().filter(|_| !self.update_dismissed) {
-            let (wash, rule, mark, ink) = notice_banner_colors();
-            egui::Frame::new()
-                .fill(wash)
-                .stroke(egui::Stroke::new(1.0, rule))
-                .inner_margin(egui::Margin::symmetric(8, 5))
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("⬆").size(15.0).color(mark));
-                        ui.label(
-                            RichText::new(tr!(
-                                "frame-update-available",
-                                tag = tag,
-                                version = sdroxide_version::VERSION
-                            ))
-                            .size(13.0)
-                            .color(ink),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button(tr!("frame-dismiss")).clicked() {
-                                self.update_dismissed = true;
-                            }
-                            if ui
-                                .button(RichText::new(tr!("frame-download")).size(13.0))
-                                .on_hover_text(tr!("frame-download-hint"))
-                                .clicked()
-                            {
-                                crate::download::open_external(super::update::RELEASES_PAGE);
-                            }
-                        });
-                    });
-                });
-        }
-        // A clicked spot is captured here and pre-filled into a log entry below.
-        // The broadcast stations are refreshed first, before anything reads
-        // them: the panadapter's network overlay (built in `panadapter_inputs`),
-        // the SPOTS list and the world map all do.
-        self.refresh_broadcast_spots(now_unix());
-        let mut clicked_spot: Option<Spot> = None;
-        // Whether the main window's centre will be empty this frame — both the
-        // panadapter and the panel in their own windows. Decided before the dock
-        // so the two agree: if the centre is empty the band/mode selector fills
-        // it (`band_menu_fill`), and the narrow dock is not also drawn.
-        let cur_mode = self.state.rx[0].mode;
-        let center_empty = !self.center_has_content(cur_mode);
-        // A docked band/mode selector takes a column off the right of the
-        // panadapter before either draws. Shown here, after the top bar and the
-        // notices, so the column sits beside the waterfall rather than under the
-        // chrome.
-        if self.band_docked && self.band_dock_visible && !center_empty {
-            self.band_dock_panel(ui, &mut cmds);
-        }
-        // Remaining space: the panadapter (+ FT8/FT4 operating panel).
-        if let Some(err) = self.error.clone() {
-            let offer_retry = self.ctrl.can_reconnect();
-            // Seconds until the redial that is already coming, so the screen
-            // can say what is going to happen rather than only what went wrong.
-            let due_in = self.retry_at.map(|at| (at - crate::time::now_unix_f64()).max(0.0));
-            let mut retry = false;
-            ui.vertical_centered(|ui| {
-                // Roughly where `centered_and_justified` used to put the text,
-                // with the button under it rather than beside it.
-                ui.add_space(ui.available_height() * 0.4);
-                ui.label(RichText::new(err).size(18.0).color(crate::theme::ALERT()));
-                if offer_retry {
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(match due_in {
-                            Some(s) if s >= 1.0 => {
-                                tr!("frame-reconnecting-s", value = s.ceil() as u64)
-                            }
-                            Some(_) => tr!("frame-reconnecting").to_string(),
-                            None => tr!("frame-not-connected").to_string(),
-                        })
-                        .size(13.0)
-                        .color(crate::theme::gray(150)),
-                    );
-                    ui.add_space(10.0);
-                    retry =
-                        ui.button(RichText::new(tr!("frame-reconnect-now")).size(16.0)).clicked();
-                }
-            });
-            if retry {
-                // Asking by hand puts the wait back to the bottom: the operator
-                // has some reason to believe the far end is up, and making them
-                // watch out a backoff they did not choose is not an answer.
-                self.retry_backoff = super::RETRY_MIN_S;
-                self.reconnect_now();
             }
-        } else if center_empty {
-            // Both the panadapter and the panel are in their own windows, so
-            // there is nothing of the radio left to draw here. Normally the
-            // band/mode selector fills it … but when the **controls** window is
-            // up too it already carries the selector, so filling again would
-            // draw it twice — show a plain face instead, never a black hole.
+            // **An update is available.** The fork's own GitHub Releases, so only a
+            // full release lands here — the nightly is a pre-release and asks
+            // nothing. Dismissed for the session; the check itself is the
+            // `check_for_updates` setting.
             #[cfg(not(target_arch = "wasm32"))]
-            if self.controls_detached() {
-                empty_centre(ui);
-            } else {
-                self.band_menu_fill(ui, &mut cmds);
+            if let Some(tag) = self.update.latest.clone().filter(|_| !self.update_dismissed) {
+                let (wash, rule, mark, ink) = notice_banner_colors();
+                egui::Frame::new()
+                    .fill(wash)
+                    .stroke(egui::Stroke::new(1.0, rule))
+                    .inner_margin(egui::Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("⬆").size(15.0).color(mark));
+                            ui.label(
+                                RichText::new(tr!(
+                                    "frame-update-available",
+                                    tag = tag,
+                                    version = sdroxide_version::VERSION
+                                ))
+                                .size(13.0)
+                                .color(ink),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button(tr!("frame-dismiss")).clicked() {
+                                    self.update_dismissed = true;
+                                }
+                                if ui
+                                    .button(RichText::new(tr!("frame-download")).size(13.0))
+                                    .on_hover_text(tr!("frame-download-hint"))
+                                    .clicked()
+                                {
+                                    crate::download::open_external(super::update::RELEASES_PAGE);
+                                }
+                            });
+                        });
+                    });
             }
-            #[cfg(target_arch = "wasm32")]
-            self.band_menu_fill(ui, &mut cmds);
-        } else if cur_mode.has_bottom_panel() {
-            // Remember the voice-mode view once, so leaving FT8 can restore it
-            // instead of leaving the panadapter zoomed to the sub-band.
-            if self.view.pre_digi_view.is_none() {
-                self.view.pre_digi_view = Some((self.view.view_lo_hz, self.view.view_hi_hz));
+            // A clicked spot is captured here and pre-filled into a log entry below.
+            // The broadcast stations are refreshed first, before anything reads
+            // them: the panadapter's network overlay (built in `panadapter_inputs`),
+            // the SPOTS list and the world map all do.
+            self.refresh_broadcast_spots(now_unix());
+            let mut clicked_spot: Option<Spot> = None;
+            // Whether the main window's centre will be empty this frame — both the
+            // panadapter and the panel in their own windows. Decided before the dock
+            // so the two agree: if the centre is empty the band/mode selector fills
+            // it (`band_menu_fill`), and the narrow dock is not also drawn.
+            let cur_mode = self.state.rx[0].mode;
+            let center_empty = !self.center_has_content(cur_mode);
+            // A docked band/mode selector takes a column off the right of the
+            // panadapter before either draws. Shown here, after the top bar and the
+            // notices, so the column sits beside the waterfall rather than under the
+            // chrome.
+            if self.band_docked && self.band_dock_visible && !center_empty {
+                self.band_dock_panel(ui, &mut cmds);
             }
-            let dial = self.state.rx_freq_hz();
-            let mode = self.state.rx[0].mode;
-            // The digital sub-band (audio 0..3.5 kHz above dial); for RF Paint,
-            // tight onto the 300..3300 Hz painting band so incoming pictures
-            // are large enough to read on the waterfall. RIFP straddles the
-            // dial rather than sitting above it, so its window is symmetric
-            // and as wide as the profile's channel.
-            let (sub_lo, sub_hi) = if mode.is_ais() {
-                // Both AIS channels and a little either side, not a sub-band:
-                // the two are 50 kHz apart and both are being read at once, so
-                // framing one of them would be a view of half the traffic.
-                (dial - 60_000.0, dial + 60_000.0)
-            } else if mode.is_vdl2() {
-                // The whole datalink group, not a sub-band: seven channels
-                // spread over 325 kHz are all being read at once, and framing
-                // one of them would be a view of a sixth of what is happening.
-                (dial - 250_000.0, dial + 250_000.0)
-            } else if mode.is_adsb() {
-                // ADS-B is not worked inside a sub-band at all: a Mode S reply
-                // is megahertz wide and the decoder reads the whole receiver
-                // window. Framing it like a digital mode would zoom the
-                // panadapter to a few kilohertz of one pulse's spectrum, which
-                // is a view of nothing. The whole channel instead, which is
-                // also all there is on this band.
-                (dial - 1_500_000.0, dial + 1_500_000.0)
-            } else if mode == Mode::Dab {
-                // A DAB ensemble is ~1.5 MHz wide and the whole thing is
-                // decoded at once, so the panadapter frames the channel as
-                // ADS-B does — there is no sub-band to zoom to.
-                (dial - 900_000.0, dial + 900_000.0)
-            } else if mode.is_hfdl() {
-                // The lane is a fixed 24 kHz channel, and entering the mode
-                // put the dial on the chosen HFDL frequency; frame the channel
-                // with a little either side of it. The decoder reads the lane,
-                // not this view — the window is only so the operator can see
-                // the signal they are decoding.
-                (dial - 15_000.0, dial + 15_000.0)
-            } else if mode.is_aprs() {
-                // APRS is deliberately *not* framed on its own channel.
-                // Every other digital mode is worked inside a sub-band, so
-                // framing that sub-band is a service. APRS is one channel on a
-                // band an operator has every reason to be watching — the
-                // repeater outputs above it, the simplex calling frequency
-                // below, a satellite passing over the top — and ±8 kHz around
-                // 144.800 would take all of that away in exchange for a view
-                // of a channel whose whole content is already in the panel.
-                //
-                // A window rather than nothing at all, though: this is the one
-                // mode that moves the dial by itself, and after a 130 MHz jump
-                // a view left where it was is a panadapter showing spectrum
-                // from another band entirely. 300 kHz is wide enough to hold
-                // the neighbourhood and is only a starting point — zoom and
-                // pan stay live, and it is re-applied only on a mode change or
-                // a retune that takes the channel off-screen.
-                (dial - 150_000.0, dial + 150_000.0)
-            } else if mode.is_carrier_centered() {
-                let half = (self.state.rx[0].filter_hi - self.state.rx[0].filter_lo).abs() as f64
-                    * 0.5
-                    * 1.2;
-                (dial - half, dial + half)
-            } else if mode.is_rf_paint() {
-                (dial + 150.0, dial + 3450.0)
-            } else if mode == Mode::Navtex {
-                // NAVTEX sits ~1.7 kHz above the dial (USB), so a narrow
-                // carrier-centred-style window puts it at the far right edge
-                // with the CTR chip on. Widen the default span so the signal
-                // and a little context either side of it are visible instead
-                // of hugging the edge. (Per-decoder remembered zoom is a
-                // separate, larger feature — see the PR notes.)
-                (dial - 4000.0, dial + 4000.0)
-            } else if mode.is_lower_sideband_at(dial) {
-                // Mirrored, because the mode is: SSTV and RADE keep phone
-                // practice and ride the lower sideband on 160/80/40 m, so their
-                // sub-band is *below* the dial there. Framed above it, the
-                // opening view of the mode is the empty side of the signal.
-                (dial - 3500.0, dial + 200.0)
-            } else {
-                (dial - 200.0, dial + 3500.0)
-            };
-            // The slotted modes and WSPR work a fixed, narrow allocation, so
-            // their view stays locked to the sub-band. Every other digital mode
-            // roams the band (SSTV, Hell, wefax…), so the sub-band is only the
-            // *starting* view there — zoom and pan stay live, and the fit is
-            // re-applied on a mode change or a QSY that takes the sub-band
-            // off-screen. Tuning that keeps it in view (a drag-tune, a nudge)
-            // keeps the operator's zoom.
-            let locked = mode.is_slotted() || mode.is_wspr();
-            let center = self.state.center_hz;
-            let mode_changed = self.digi_view_fit.map(|(m, _, _)| m) != Some(mode);
-            let dial_moved = self.digi_view_fit.map(|(_, d, _)| d) != Some(dial);
-            // A retune moved the span the view has to live inside. Paired
-            // with `!sub_visible` below rather than forcing a fit on its own:
-            // an operator who panned the front end's window somewhere they
-            // wanted to look should keep it, and only a window that no longer
-            // contains the sub-band at all has to be re-fitted.
-            let span_moved = self.digi_view_fit.map(|(_, _, c)| c) != Some(center);
-            let sub_visible = self.view.view_lo_hz < sub_hi && self.view.view_hi_hz > sub_lo;
-            if locked || mode_changed || ((dial_moved || span_moved) && !sub_visible) {
-                self.view.view_lo_hz = sub_lo;
-                self.view.view_hi_hz = sub_hi;
-            }
-            self.digi_view_fit = Some((mode, dial, center));
-
-            let frame = self.frame.take();
-            // A phone shows one of the three at a time, chosen by a row of
-            // chips: the decode list, the QSO area and the waterfall each want
-            // the whole width and most of the height, and three slivers would
-            // be three things too small to use. Everything wider keeps the
-            // waterfall above the panel, split by a draggable divider.
-            let phone = tier == crate::layout::Tier::Phone;
-            let width = ui.available_width();
-            if phone {
-                self.digi_tabs(ui, mode, true);
-            }
-            // The waterfall is the tab past the last of the mode's own panes.
-            let on_waterfall =
-                phone && self.digi_pane(mode) == crate::app::panels::panel_panes(mode).len();
-            // Both panadapter layers switched off in the SPEC popup means no
-            // panadapter: the decode panel takes the whole height rather than
-            // sharing it with an empty strip.
-            let layers = self.view.panadapter_visible();
-            // A panadapter or panel drawn into its own window takes no room
-            // here: whatever is left in the column gets the whole of it. The
-            // panadapter's rule is `panadapter_window_wanted`, the same one the
-            // shell emits its window by, so the two cannot disagree.
-            let detached = self.panadapter_window_wanted();
-            let panel_gone = self.panel_in_a_window(mode);
-            let show_wf = !detached && (!phone || on_waterfall) && layers;
-            let show_panel = (!phone || !on_waterfall) && !panel_gone;
-
-            // Manual vertical split with a draggable divider: the operating
-            // panel gets `digi_panel_fraction` of the height, the waterfall the
-            // rest. A thin handle between them resizes the split.
-            let total = ui.available_height();
-            let handle_h = if phone { 0.0 } else { 7.0 };
-            let (wf_h, panel_h) = if phone {
-                // Whichever one is showing gets all of it.
-                (total, total)
-            } else {
-                // The handle plus the gap the layout inserts on each side of it.
-                let divider = handle_h + 2.0 * ui.spacing().item_spacing.y;
-                column_split(
-                    detached,
-                    layers,
-                    panel_gone,
-                    total,
-                    divider,
-                    self.view.digi_panel_fraction,
-                    ui.spacing().interact_size.y,
-                )
-            };
-
-            // Scroll only while frames are actually arriving. The last frame is
-            // kept for the spectrum line, but rows of it repeated down the
-            // waterfall would be time that never happened — a switched-off
-            // radio (or any stalled stream) freezes instead.
-            let live = frame.is_some() && now - self.last_spectrum_at < STREAM_STALE_S;
-            if show_wf {
-                // The waterfall clock and the width are recorded by whoever
-                // draws the panadapter — here, or the shell when it is undocked
-                // — so they advance exactly once a frame either way.
-                self.note_panadapter_width(ui);
-                let wf_tuning = self.wf_tick(live, ui.ctx().pixels_per_point());
-                let inputs = self.panadapter_inputs(now);
-                self.draw_panadapter(
-                    ui,
-                    width,
-                    wf_h,
-                    frame.as_ref(),
-                    &mut cmds,
-                    &inputs,
-                    &mut clicked_spot,
-                    show_panel,
-                    now,
-                    wf_tuning,
-                );
-            }
-            // Only between two things: with either part undocked or the
-            // panadapter switched off there is nothing to divide, and a drag on
-            // the handle would silently rewrite a split with nothing to show.
-            if !phone && show_wf && show_panel {
-                // Resize handle between the waterfall and the FT8/FT4 panel.
-                let hresp = crate::chrome::split_handle(
-                    ui,
-                    egui::vec2(width, handle_h),
-                    Some(crate::theme::PANEL()),
-                );
-                if hresp.dragged() {
-                    // Drag down shrinks the panel (waterfall grows), drag up grows it.
-                    let d = hresp.drag_delta().y / total;
-                    self.view.digi_panel_fraction =
-                        (self.view.digi_panel_fraction - d).clamp(0.2, 0.82);
-                }
-            }
-            if show_panel {
-                ui.allocate_ui(egui::vec2(width, panel_h), |ui| {
-                    self.draw_operating_panel(ui, &mut cmds, mode, panel_h);
+            // Remaining space: the panadapter (+ FT8/FT4 operating panel).
+            if let Some(err) = self.error.clone() {
+                let offer_retry = self.ctrl.can_reconnect();
+                // Seconds until the redial that is already coming, so the screen
+                // can say what is going to happen rather than only what went wrong.
+                let due_in = self.retry_at.map(|at| (at - crate::time::now_unix_f64()).max(0.0));
+                let mut retry = false;
+                ui.vertical_centered(|ui| {
+                    // Roughly where `centered_and_justified` used to put the text,
+                    // with the button under it rather than beside it.
+                    ui.add_space(ui.available_height() * 0.4);
+                    ui.label(RichText::new(err).size(18.0).color(crate::theme::ALERT()));
+                    if offer_retry {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(match due_in {
+                                Some(s) if s >= 1.0 => {
+                                    tr!("frame-reconnecting-s", value = s.ceil() as u64)
+                                }
+                                Some(_) => tr!("frame-reconnecting").to_string(),
+                                None => tr!("frame-not-connected").to_string(),
+                            })
+                            .size(13.0)
+                            .color(crate::theme::gray(150)),
+                        );
+                        ui.add_space(10.0);
+                        retry =
+                            ui.button(RichText::new(tr!("frame-reconnect-now")).size(16.0)).clicked();
+                    }
                 });
-            }
-            self.frame = frame;
-        } else {
-            // Restore the pre-FT8 view span once, on the first voice frame
-            // after leaving a digital mode.
-            if let Some((lo, hi)) = self.view.pre_digi_view.take() {
-                self.view.view_lo_hz = lo;
-                self.view.view_hi_hz = hi;
-            }
-            // Forget the digital fit: coming back to the same mode and dial
-            // must fit the sub-band afresh, not keep this voice-mode view.
-            self.digi_view_fit = None;
-            // The full-band strip, above the panadapter and only when a front
-            // end actually supplies one — and the operator has left the Display
-            // module's WIDE chip on. Never on a phone: 96 pt of strip is a
-            // quarter of the height there, taken from the waterfall being
-            // listened to for a band view nothing is tuned to.
-            if !crate::layout::narrow_phone(ui.ctx())
-                && self.view.wide_waterfall
-                && let Some(wide) = self.wide_frame.clone()
-            {
-                crate::widgets::wide_spectrum::show(
-                    ui,
-                    &mut self.wide_wf,
-                    &wide,
-                    &self.state,
-                    self.ui_settings.waterfall_palette,
-                    &mut cmds,
-                );
-                ui.add_space(2.0);
-            }
-            let frame = self.frame.take();
-            // As on the digital path: no fresh frames, no scroll.
-            let live = frame.is_some() && now - self.last_spectrum_at < STREAM_STALE_S;
-            // CW is the one analog mode with a panel under the panadapter. It
-            // is not a digital mode and does not take the digital path — the
-            // demodulated tone stays audible and the view stays wherever the
-            // operator left it — but it has a decoder and a keyboard, and both
-            // need somewhere to live. The cursor is the mode's own: a marker at
-            // the pitch being copied, which a click on the waterfall moves.
-            let cw_mode = self.state.rx[0].mode == Mode::Cw;
-            let phone = tier == crate::layout::Tier::Phone;
-            // Radio Classic takes the same slot in the voice modes that have
-            // nothing under the waterfall (see `RadioClassicPlace`).
-            let rc_docked = crate::app::panels::radio_classic::place(
-                self.ui_settings.radio_classic_on,
-                self.show_radio_classic,
-                self.state.rx[0].mode,
-                phone,
-            ) == crate::app::panels::radio_classic::RadioClassicPlace::Docked;
-            let panel_mode = cw_mode || rc_docked;
-            // As on the digital path above: no layers, no panadapter. In a mode
-            // with nothing under it that leaves the pane empty, which is what
-            // switching both off asks for.
-            let layers = self.view.panadapter_visible();
-            // A panadapter or panel drawn into its own window takes no room
-            // here; whatever is left in the column gets the whole of it.
-            let detached = self.panadapter_window_wanted();
-            let panel_gone = self.panel_in_a_window(self.state.rx[0].mode);
-            let (wf_h, panel_h, show_wf, show_panel) = if !panel_mode {
-                if detached {
-                    (0.0, 0.0, false, false)
-                } else {
-                    (ui.available_height(), 0.0, layers, false)
+                if retry {
+                    // Asking by hand puts the wait back to the bottom: the operator
+                    // has some reason to believe the far end is up, and making them
+                    // watch out a backoff they did not choose is not an answer.
+                    self.retry_backoff = super::RETRY_MIN_S;
+                    self.reconnect_now();
                 }
-            } else if phone {
-                self.digi_tabs(ui, Mode::Cw, true);
-                let on_wf =
-                    self.digi_pane(Mode::Cw) == crate::app::panels::panel_panes(Mode::Cw).len();
-                let h = ui.available_height();
-                (h, h, on_wf, !on_wf)
-            } else {
+            } else if center_empty {
+                // Both the panadapter and the panel are in their own windows, so
+                // there is nothing of the radio left to draw here. Normally the
+                // band/mode selector fills it … but when the **controls** window is
+                // up too it already carries the selector, so filling again would
+                // draw it twice — show a plain face instead, never a black hole.
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.controls_detached() {
+                    empty_centre(ui);
+                } else {
+                    self.band_menu_fill(ui, &mut cmds);
+                }
+                #[cfg(target_arch = "wasm32")]
+                self.band_menu_fill(ui, &mut cmds);
+            } else if cur_mode.has_bottom_panel() {
+                // Remember the voice-mode view once, so leaving FT8 can restore it
+                // instead of leaving the panadapter zoomed to the sub-band.
+                if self.view.pre_digi_view.is_none() {
+                    self.view.pre_digi_view = Some((self.view.view_lo_hz, self.view.view_hi_hz));
+                }
+                let dial = self.state.rx_freq_hz();
+                let mode = self.state.rx[0].mode;
+                // The digital sub-band (audio 0..3.5 kHz above dial); for RF Paint,
+                // tight onto the 300..3300 Hz painting band so incoming pictures
+                // are large enough to read on the waterfall. RIFP straddles the
+                // dial rather than sitting above it, so its window is symmetric
+                // and as wide as the profile's channel.
+                let (sub_lo, sub_hi) = if mode.is_ais() {
+                    // Both AIS channels and a little either side, not a sub-band:
+                    // the two are 50 kHz apart and both are being read at once, so
+                    // framing one of them would be a view of half the traffic.
+                    (dial - 60_000.0, dial + 60_000.0)
+                } else if mode.is_vdl2() {
+                    // The whole datalink group, not a sub-band: seven channels
+                    // spread over 325 kHz are all being read at once, and framing
+                    // one of them would be a view of a sixth of what is happening.
+                    (dial - 250_000.0, dial + 250_000.0)
+                } else if mode.is_adsb() {
+                    // ADS-B is not worked inside a sub-band at all: a Mode S reply
+                    // is megahertz wide and the decoder reads the whole receiver
+                    // window. Framing it like a digital mode would zoom the
+                    // panadapter to a few kilohertz of one pulse's spectrum, which
+                    // is a view of nothing. The whole channel instead, which is
+                    // also all there is on this band.
+                    (dial - 1_500_000.0, dial + 1_500_000.0)
+                } else if mode == Mode::Dab {
+                    // A DAB ensemble is ~1.5 MHz wide and the whole thing is
+                    // decoded at once, so the panadapter frames the channel as
+                    // ADS-B does — there is no sub-band to zoom to.
+                    (dial - 900_000.0, dial + 900_000.0)
+                } else if mode.is_hfdl() {
+                    // The lane is a fixed 24 kHz channel, and entering the mode
+                    // put the dial on the chosen HFDL frequency; frame the channel
+                    // with a little either side of it. The decoder reads the lane,
+                    // not this view — the window is only so the operator can see
+                    // the signal they are decoding.
+                    (dial - 15_000.0, dial + 15_000.0)
+                } else if mode.is_aprs() {
+                    // APRS is deliberately *not* framed on its own channel.
+                    // Every other digital mode is worked inside a sub-band, so
+                    // framing that sub-band is a service. APRS is one channel on a
+                    // band an operator has every reason to be watching — the
+                    // repeater outputs above it, the simplex calling frequency
+                    // below, a satellite passing over the top — and ±8 kHz around
+                    // 144.800 would take all of that away in exchange for a view
+                    // of a channel whose whole content is already in the panel.
+                    //
+                    // A window rather than nothing at all, though: this is the one
+                    // mode that moves the dial by itself, and after a 130 MHz jump
+                    // a view left where it was is a panadapter showing spectrum
+                    // from another band entirely. 300 kHz is wide enough to hold
+                    // the neighbourhood and is only a starting point — zoom and
+                    // pan stay live, and it is re-applied only on a mode change or
+                    // a retune that takes the channel off-screen.
+                    (dial - 150_000.0, dial + 150_000.0)
+                } else if mode.is_carrier_centered() {
+                    let half = (self.state.rx[0].filter_hi - self.state.rx[0].filter_lo).abs() as f64
+                        * 0.5
+                        * 1.2;
+                    (dial - half, dial + half)
+                } else if mode.is_rf_paint() {
+                    (dial + 150.0, dial + 3450.0)
+                } else if mode == Mode::Navtex {
+                    // NAVTEX sits ~1.7 kHz above the dial (USB), so a narrow
+                    // carrier-centred-style window puts it at the far right edge
+                    // with the CTR chip on. Widen the default span so the signal
+                    // and a little context either side of it are visible instead
+                    // of hugging the edge. (Per-decoder remembered zoom is a
+                    // separate, larger feature — see the PR notes.)
+                    (dial - 4000.0, dial + 4000.0)
+                } else if mode.is_lower_sideband_at(dial) {
+                    // Mirrored, because the mode is: SSTV and RADE keep phone
+                    // practice and ride the lower sideband on 160/80/40 m, so their
+                    // sub-band is *below* the dial there. Framed above it, the
+                    // opening view of the mode is the empty side of the signal.
+                    (dial - 3500.0, dial + 200.0)
+                } else {
+                    (dial - 200.0, dial + 3500.0)
+                };
+                // The slotted modes and WSPR work a fixed, narrow allocation, so
+                // their view stays locked to the sub-band. Every other digital mode
+                // roams the band (SSTV, Hell, wefax…), so the sub-band is only the
+                // *starting* view there — zoom and pan stay live, and the fit is
+                // re-applied on a mode change or a QSY that takes the sub-band
+                // off-screen. Tuning that keeps it in view (a drag-tune, a nudge)
+                // keeps the operator's zoom.
+                let locked = mode.is_slotted() || mode.is_wspr();
+                let center = self.state.center_hz;
+                let mode_changed = self.digi_view_fit.map(|(m, _, _)| m) != Some(mode);
+                let dial_moved = self.digi_view_fit.map(|(_, d, _)| d) != Some(dial);
+                // A retune moved the span the view has to live inside. Paired
+                // with `!sub_visible` below rather than forcing a fit on its own:
+                // an operator who panned the front end's window somewhere they
+                // wanted to look should keep it, and only a window that no longer
+                // contains the sub-band at all has to be re-fitted.
+                let span_moved = self.digi_view_fit.map(|(_, _, c)| c) != Some(center);
+                let sub_visible = self.view.view_lo_hz < sub_hi && self.view.view_hi_hz > sub_lo;
+                if locked || mode_changed || ((dial_moved || span_moved) && !sub_visible) {
+                    self.view.view_lo_hz = sub_lo;
+                    self.view.view_hi_hz = sub_hi;
+                }
+                self.digi_view_fit = Some((mode, dial, center));
+
+                let frame = self.frame.take();
+                // A phone shows one of the three at a time, chosen by a row of
+                // chips: the decode list, the QSO area and the waterfall each want
+                // the whole width and most of the height, and three slivers would
+                // be three things too small to use. Everything wider keeps the
+                // waterfall above the panel, split by a draggable divider.
+                let phone = tier == crate::layout::Tier::Phone;
+                let width = ui.available_width();
+                if phone {
+                    self.digi_tabs(ui, mode, true);
+                }
+                // The waterfall is the tab past the last of the mode's own panes.
+                let on_waterfall =
+                    phone && self.digi_pane(mode) == crate::app::panels::panel_panes(mode).len();
+                // Both panadapter layers switched off in the SPEC popup means no
+                // panadapter: the decode panel takes the whole height rather than
+                // sharing it with an empty strip.
+                let layers = self.view.panadapter_visible();
+                // A panadapter or panel drawn into its own window takes no room
+                // here: whatever is left in the column gets the whole of it. The
+                // panadapter's rule is `panadapter_window_wanted`, the same one the
+                // shell emits its window by, so the two cannot disagree.
+                let detached = self.panadapter_window_wanted();
+                let panel_gone = self.panel_in_a_window(mode);
+                let show_wf = !detached && (!phone || on_waterfall) && layers;
+                let show_panel = (!phone || !on_waterfall) && !panel_gone;
+
+                // Manual vertical split with a draggable divider: the operating
+                // panel gets `digi_panel_fraction` of the height, the waterfall the
+                // rest. A thin handle between them resizes the split.
                 let total = ui.available_height();
-                let divider = 7.0 + 2.0 * ui.spacing().item_spacing.y;
-                let (w, p) = column_split(
-                    detached,
-                    layers,
-                    panel_gone,
-                    total,
-                    divider,
-                    self.view.digi_panel_fraction,
-                    ui.spacing().interact_size.y,
-                );
-                (w, p, w > 0.0, p > 0.0)
-            };
-            let width = ui.available_width();
-            if show_wf {
-                self.note_panadapter_width(ui);
-                let wf_tuning = self.wf_tick(live, ui.ctx().pixels_per_point());
-                let inputs = self.panadapter_inputs(now);
-                self.draw_panadapter(
-                    ui,
-                    width,
-                    wf_h,
-                    frame.as_ref(),
-                    &mut cmds,
-                    &inputs,
-                    &mut clicked_spot,
-                    show_panel,
-                    now,
-                    wf_tuning,
-                );
-            }
-            if show_panel {
-                if !phone && show_wf {
+                let handle_h = if phone { 0.0 } else { 7.0 };
+                let (wf_h, panel_h) = if phone {
+                    // Whichever one is showing gets all of it.
+                    (total, total)
+                } else {
+                    // The handle plus the gap the layout inserts on each side of it.
+                    let divider = handle_h + 2.0 * ui.spacing().item_spacing.y;
+                    column_split(
+                        detached,
+                        layers,
+                        panel_gone,
+                        total,
+                        divider,
+                        self.view.digi_panel_fraction,
+                        ui.spacing().interact_size.y,
+                    )
+                };
+
+                // Scroll only while frames are actually arriving. The last frame is
+                // kept for the spectrum line, but rows of it repeated down the
+                // waterfall would be time that never happened — a switched-off
+                // radio (or any stalled stream) freezes instead.
+                let live = frame.is_some() && now - self.last_spectrum_at < STREAM_STALE_S;
+                if show_wf {
+                    // The waterfall clock and the width are recorded by whoever
+                    // draws the panadapter — here, or the shell when it is undocked
+                    // — so they advance exactly once a frame either way.
+                    self.note_panadapter_width(ui);
+                    let wf_tuning = self.wf_tick(live, ui.ctx().pixels_per_point());
+                    let inputs = self.panadapter_inputs(now);
+                    self.draw_panadapter(
+                        ui,
+                        width,
+                        wf_h,
+                        frame.as_ref(),
+                        &mut cmds,
+                        &inputs,
+                        &mut clicked_spot,
+                        show_panel,
+                        now,
+                        wf_tuning,
+                    );
+                }
+                // Only between two things: with either part undocked or the
+                // panadapter switched off there is nothing to divide, and a drag on
+                // the handle would silently rewrite a split with nothing to show.
+                if !phone && show_wf && show_panel {
+                    // Resize handle between the waterfall and the FT8/FT4 panel.
                     let hresp = crate::chrome::split_handle(
                         ui,
-                        egui::vec2(width, 7.0),
+                        egui::vec2(width, handle_h),
                         Some(crate::theme::PANEL()),
                     );
                     if hresp.dragged() {
-                        let d = hresp.drag_delta().y / ui.available_height().max(1.0);
+                        // Drag down shrinks the panel (waterfall grows), drag up grows it.
+                        let d = hresp.drag_delta().y / total;
                         self.view.digi_panel_fraction =
                             (self.view.digi_panel_fraction - d).clamp(0.2, 0.82);
                     }
                 }
-                ui.allocate_ui(egui::vec2(width, panel_h), |ui| {
-                    if rc_docked {
-                        self.radio_classic.frame = frame.clone();
-                        self.radio_classic_docked(ui, &mut cmds, panel_h);
-                        self.radio_classic.frame = None;
+                if show_panel {
+                    ui.allocate_ui(egui::vec2(width, panel_h), |ui| {
+                        self.draw_operating_panel(ui, &mut cmds, mode, panel_h);
+                    });
+                }
+                self.frame = frame;
+            } else {
+                // Restore the pre-FT8 view span once, on the first voice frame
+                // after leaving a digital mode.
+                if let Some((lo, hi)) = self.view.pre_digi_view.take() {
+                    self.view.view_lo_hz = lo;
+                    self.view.view_hi_hz = hi;
+                }
+                // Forget the digital fit: coming back to the same mode and dial
+                // must fit the sub-band afresh, not keep this voice-mode view.
+                self.digi_view_fit = None;
+                // The full-band strip, above the panadapter and only when a front
+                // end actually supplies one — and the operator has left the Display
+                // module's WIDE chip on. Never on a phone: 96 pt of strip is a
+                // quarter of the height there, taken from the waterfall being
+                // listened to for a band view nothing is tuned to.
+                if !crate::layout::narrow_phone(ui.ctx())
+                    && self.view.wide_waterfall
+                    && let Some(wide) = self.wide_frame.clone()
+                {
+                    crate::widgets::wide_spectrum::show(
+                        ui,
+                        &mut self.wide_wf,
+                        &wide,
+                        &self.state,
+                        self.ui_settings.waterfall_palette,
+                        &mut cmds,
+                    );
+                    ui.add_space(2.0);
+                }
+                let frame = self.frame.take();
+                // As on the digital path: no fresh frames, no scroll.
+                let live = frame.is_some() && now - self.last_spectrum_at < STREAM_STALE_S;
+                // CW is the one analog mode with a panel under the panadapter. It
+                // is not a digital mode and does not take the digital path — the
+                // demodulated tone stays audible and the view stays wherever the
+                // operator left it — but it has a decoder and a keyboard, and both
+                // need somewhere to live. The cursor is the mode's own: a marker at
+                // the pitch being copied, which a click on the waterfall moves.
+                let cw_mode = self.state.rx[0].mode == Mode::Cw;
+                let phone = tier == crate::layout::Tier::Phone;
+                // Radio Classic takes the same slot in the voice modes that have
+                // nothing under the waterfall (see `RadioClassicPlace`).
+                let rc_docked = crate::app::panels::radio_classic::place(
+                    self.ui_settings.radio_classic_on,
+                    self.show_radio_classic,
+                    self.state.rx[0].mode,
+                    phone,
+                ) == crate::app::panels::radio_classic::RadioClassicPlace::Docked;
+                let panel_mode = cw_mode || rc_docked;
+                // As on the digital path above: no layers, no panadapter. In a mode
+                // with nothing under it that leaves the pane empty, which is what
+                // switching both off asks for.
+                let layers = self.view.panadapter_visible();
+                // A panadapter or panel drawn into its own window takes no room
+                // here; whatever is left in the column gets the whole of it.
+                let detached = self.panadapter_window_wanted();
+                let panel_gone = self.panel_in_a_window(self.state.rx[0].mode);
+                let (wf_h, panel_h, show_wf, show_panel) = if !panel_mode {
+                    if detached {
+                        (0.0, 0.0, false, false)
                     } else {
-                        self.draw_operating_panel(ui, &mut cmds, Mode::Cw, panel_h);
+                        (ui.available_height(), 0.0, layers, false)
                     }
-                });
+                } else if phone {
+                    self.digi_tabs(ui, Mode::Cw, true);
+                    let on_wf =
+                        self.digi_pane(Mode::Cw) == crate::app::panels::panel_panes(Mode::Cw).len();
+                    let h = ui.available_height();
+                    (h, h, on_wf, !on_wf)
+                } else {
+                    let total = ui.available_height();
+                    let divider = 7.0 + 2.0 * ui.spacing().item_spacing.y;
+                    let (w, p) = column_split(
+                        detached,
+                        layers,
+                        panel_gone,
+                        total,
+                        divider,
+                        self.view.digi_panel_fraction,
+                        ui.spacing().interact_size.y,
+                    );
+                    (w, p, w > 0.0, p > 0.0)
+                };
+                let width = ui.available_width();
+                if show_wf {
+                    self.note_panadapter_width(ui);
+                    let wf_tuning = self.wf_tick(live, ui.ctx().pixels_per_point());
+                    let inputs = self.panadapter_inputs(now);
+                    self.draw_panadapter(
+                        ui,
+                        width,
+                        wf_h,
+                        frame.as_ref(),
+                        &mut cmds,
+                        &inputs,
+                        &mut clicked_spot,
+                        show_panel,
+                        now,
+                        wf_tuning,
+                    );
+                }
+                if show_panel {
+                    if !phone && show_wf {
+                        let hresp = crate::chrome::split_handle(
+                            ui,
+                            egui::vec2(width, 7.0),
+                            Some(crate::theme::PANEL()),
+                        );
+                        if hresp.dragged() {
+                            let d = hresp.drag_delta().y / ui.available_height().max(1.0);
+                            self.view.digi_panel_fraction =
+                                (self.view.digi_panel_fraction - d).clamp(0.2, 0.82);
+                        }
+                    }
+                    ui.allocate_ui(egui::vec2(width, panel_h), |ui| {
+                        if rc_docked {
+                            self.radio_classic.frame = frame.clone();
+                            self.radio_classic_docked(ui, &mut cmds, panel_h);
+                            self.radio_classic.frame = None;
+                        } else {
+                            self.draw_operating_panel(ui, &mut cmds, Mode::Cw, panel_h);
+                        }
+                    });
+                }
+                self.frame = frame;
             }
-            self.frame = frame;
-        }
-        // A spot clicked on the panadapter: pre-fill a log entry (tuning + mode
-        // were already issued inside the widget).
-        if let Some(spot) = clicked_spot {
-            self.prefill_from_spot(&spot);
+            // A spot clicked on the panadapter: pre-fill a log entry (tuning + mode
+            // were already issued inside the widget).
+            if let Some(spot) = clicked_spot {
+                self.prefill_from_spot(&spot);
+            }
+        };
+        if page_scroll {
+            egui::ScrollArea::vertical()
+                .id_salt("timeshift-page")
+                .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), page_h));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        ui.set_min_height(page_h);
+                        body(ui);
+                    });
+                });
+        } else {
+            body(ui);
         }
 
         self.memories_window(&ctx, &mut cmds);

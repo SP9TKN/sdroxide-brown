@@ -286,7 +286,7 @@ impl super::SdroxideApp {
     pub(in crate::app) fn playback_strip(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) {
         let Some(st) = self.state.playback.clone() else { return };
         let (wash, rule, _, _) = super::frame::notice_banner_colors();
-        egui::Frame::new()
+        let drawn = egui::Frame::new()
             .fill(wash)
             .stroke(egui::Stroke::new(1.0, rule))
             .inner_margin(egui::Margin::symmetric(8, 5))
@@ -298,6 +298,7 @@ impl super::SdroxideApp {
                     self.playback_transport(ui, &st, cmds, false);
                 }
             });
+        self.timeshift_ui.strip_h = drawn.response.rect.height();
         // The position has to keep moving between state frames.
         if !st.paused && !st.ended {
             crate::repaint::schedule_ms(ui.ctx(), 250);

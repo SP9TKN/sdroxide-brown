@@ -99,6 +99,10 @@ pub(in crate::app) struct TimeShiftUi {
     pub(in crate::app) pending: RefCell<Option<TimeShiftConfig>>,
     /// The hold last asked of this tab's playback (see `set_timeshift_hold`).
     hold_sent: Option<bool>,
+    /// The playback strip's height as last drawn (its list included): how much taller the
+    /// scrolled area under the top bar is made, so the strip takes no room from the waterfall
+    /// and the decoder below (SP9TKN, 2026-11-29).
+    pub(in crate::app) strip_h: f32,
 }
 
 /// The list's height in points: from about two rows up to the window's height less a little,

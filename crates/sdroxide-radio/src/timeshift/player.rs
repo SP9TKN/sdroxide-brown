@@ -36,6 +36,12 @@ const ADVANCE_TAIL_US: i64 = 800_000;
 const ADVANCE_WINDOW_US: i64 = 5_000_000;
 /// The next transmission starts this much before it, as a click on its row does.
 const ADVANCE_LEAD_US: i64 = 500_000;
+/// The most a read hands out, in seconds of signal (SP9TKN, 2026-11-29). The waterfall's rows
+/// are clocked by the wall clock; a whole engine buffer at once (16384 samples, 0.13 s at
+/// 125 kS/s) left several rows running with the same signal and then a jump, while the noise
+/// and the time marks went on smoothly. Small pieces, paced as before, move the signal as live.
+const PIECE_S: f64 = 0.02;
+
 /// How often the position is checked against the list, and the list read again.
 const FOLLOW_EVERY: Duration = Duration::from_millis(200);
 const MARKS_EVERY: Duration = Duration::from_secs(5);
@@ -51,6 +57,11 @@ enum AfterPlayed {
     /// Played out with nothing newer in the list (it plays on, as before), or the position
     /// is not where playing would have taken it: stop following.
     Forget,
+}
+
+/// Samples in one piece handed out (see [`PIECE_S`]); never less than a small block.
+fn piece_len(rate: f64) -> usize {
+    ((rate * PIECE_S) as usize).max(256)
 }
 
 /// SP9TKN, 2026-11-28: "po zakonczonym odtwarzaniu nagrania odtwarzaj kolejne" - one
@@ -266,7 +277,8 @@ impl IqSource for TimeShiftSource {
             return Ok(0);
         }
         self.scratch.clear();
-        match self.cur.read(buf.len(), &mut self.scratch) {
+        let piece = buf.len().min(piece_len(self.rate));
+        match self.cur.read(piece, &mut self.scratch) {
             Ok(Step::Samples(n)) => {
                 for (s, p) in buf[..n].iter_mut().zip(self.scratch.chunks_exact(2)) {
                     *s = Complex32::new(p[0], p[1]);
@@ -362,7 +374,15 @@ impl IqSource for TimeShiftSource {
 
 #[cfg(test)]
 mod follow_tests {
-    use super::{AfterPlayed, after_played};
+    use super::{AfterPlayed, after_played, piece_len};
+
+    /// SP9TKN, 2026-11-29: the signal in pieces of about 20 ms, not whole engine buffers.
+    #[test]
+    fn the_playback_hands_out_small_pieces() {
+        assert_eq!(piece_len(125_000.0), 2500);
+        assert_eq!(piece_len(250_000.0), 5000);
+        assert_eq!(piece_len(8_000.0), 256, "never a tiny piece");
+    }
 
     /// SP9TKN, 2026-11-28: one transmission, then the next newer one in the list.
     #[test]
@@ -446,7 +466,8 @@ mod follow_tests {
         let mut reached = false;
         while t.elapsed() < std::time::Duration::from_millis(3500) {
             let _ = p.poll_control();
-            p.read(&mut buf).unwrap();
+            let n = p.read(&mut buf).unwrap();
+            assert!(n <= piece_len(p.rate), "a piece of {n} samples");
             if p.cur.position_us() >= second - 600_000 {
                 reached = true;
                 break;
