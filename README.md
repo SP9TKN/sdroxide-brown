@@ -30,13 +30,13 @@ popping up on a transmission (image generated from the panel firmware's drawing 
 
 | Area | What it does |
 |---|---|
-| **I/Q buffer (time shift)** | lossless recording of a receiver's raw I/Q to disk (12–96 h, choose an HDD) and playback of any moment in a separate tab, with a timeline and a list of transmissions; transmissions marked with / without speech, empty ones can be hidden; under a satellite lock it records the Doppler-corrected frequency |
-| **Digital voice decoder** | built in (DSDcc + mbelib): DMR, C4FM/YSF, D-STAR, NXDN, dPMR, with automatic analog/digital switching, DMR repeater tracking and talker IDs |
+| **I/Q buffer (time shift)** | lossless recording of a receiver's raw I/Q to disk (12–96 h, choose an HDD) and playback of any moment in a separate tab, with a timeline and a list of transmissions; transmissions marked with / without speech, empty ones can be hidden; under a satellite lock it records the Doppler-corrected frequency; playback goes on to the next transmission by itself (in the window, on the web page and with the window minimised); the list's height is set with a bar under it, per tab |
+| **Digital voice decoder** | built in (DSDcc + mbelib): DMR, C4FM/YSF, D-STAR, NXDN, dPMR, with automatic analog/digital switching, DMR repeater tracking and talker IDs; the scanner moves on from a digital carrier with no speech in it |
 | **Remote scanner control** | rigctld commands for the scanner and the buffer — start, stop, next, memory recall, skipping channels, squelch, filter width (table below) |
 | **Audio after squelch over TCI** | what the squelch let through, digital voice included — the scanner web page plays it on a phone |
 | **Audio** | voice level equalisation, an equaliser per mode, airband AM rumble removal and quieter gaps between words |
-| **RTL-SDR fixes** | the R82xx tuner no longer loses its settings after a USB error; writes the dongle did not take are retried, so no retune is lost |
-| **Stability** | TCI and rigctld sockets without a core spinning per client; state, meter and spot queues kept in check while the window is minimised (memory stopped growing) |
+| **RTL-SDR fixes** | the R82xx tuner no longer loses its settings after a USB error; writes the dongle did not take are retried, so no retune is lost; a dongle that goes deaf (its noise far under its own usual level and nothing heard) or keeps refusing writes is reopened by itself and the scan carries on |
+| **Stability** | TCI and rigctld sockets without a core spinning per client; state, meter, spot, SSTV and satellite status queues kept in check while the window is minimised, and the live SSTV picture is one texture written in place (memory stopped growing) |
 | **Satellites over CAT** | Doppler for CAT rigs (IC-7100, FT-991A): the SAT lock holds the frequency, ISS link switching, correct Doppler after a reconnect, the CAT radio's audio spectrum does not drift with the Doppler |
 | **SSTV** | a separate gallery per radio, file names with the UTC date and time (`sstv-r4-2026-11-13_19-17-17_UTC.png`) |
 | **Restart as it was** | after a start the scanner and the SAT lock come back to their state before closing; tool windows (SCAN, SATELLITE) are per tab |

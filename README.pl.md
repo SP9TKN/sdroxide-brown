@@ -31,13 +31,13 @@ który wyskakuje przy transmisji (obraz wygenerowany z kodu rysującego firmware
 
 | Obszar | Co robi |
 |---|---|
-| **Bufor I/Q (cofanie w czasie)** | bezstratny zapis surowego sygnału odbiornika na dysk (12–96 h, najlepiej dysk talerzowy) i odtwarzanie dowolnej chwili w osobnej karcie, z osią czasu i listą transmisji; transmisje oznaczane „z mową / bez mowy”, puste można ukryć; przy blokadzie SAT zapisuje częstotliwość z Dopplerem |
-| **Dekoder głosu cyfrowego** | wbudowany (DSDcc + mbelib): DMR, C4FM/YSF, D-STAR, NXDN, dPMR, z automatycznym przełączaniem analog/cyfra, śledzeniem przemiennika DMR i numerami rozmówców |
+| **Bufor I/Q (cofanie w czasie)** | bezstratny zapis surowego sygnału odbiornika na dysk (12–96 h, najlepiej dysk talerzowy) i odtwarzanie dowolnej chwili w osobnej karcie, z osią czasu i listą transmisji; transmisje oznaczane „z mową / bez mowy”, puste można ukryć; przy blokadzie SAT zapisuje częstotliwość z Dopplerem; odtwarzanie samo przechodzi do następnej transmisji (w oknie, na stronie www i przy zminimalizowanym oknie); wysokość listy ustawiana belką pod nią, osobno dla każdej karty |
+| **Dekoder głosu cyfrowego** | wbudowany (DSDcc + mbelib): DMR, C4FM/YSF, D-STAR, NXDN, dPMR, z automatycznym przełączaniem analog/cyfra, śledzeniem przemiennika DMR i numerami rozmówców; skaner idzie dalej, gdy na kanale cyfrowym nie ma mowy |
 | **Zdalne sterowanie skanerem** | polecenia rigctld dla skanera i bufora — start, stop, następny, przywołanie pamięci, pomijanie kanałów, blokada szumów, szerokość filtra (tabela niżej) |
 | **Dźwięk po blokadzie szumów w TCI** | to, co przepuściła blokada, razem z głosem cyfrowym — strona www skanera gra to na telefonie |
 | **Dźwięk** | wyrównywanie głośności korespondentów, korektor barwy dla trybów, wycinanie dudnienia i cichsze przerwy w AM lotniczym |
-| **Poprawki RTL-SDR** | tuner R82xx nie gubi ustawień po błędzie USB; zapisy, których dongiel nie przyjął, są ponawiane — żadne przestrojenie nie przepada |
-| **Stabilność** | gniazda TCI i rigctld bez kręcącego się rdzenia na każdego klienta; kolejki stanu, mierników i spotów pod kontrolą przy zminimalizowanym oknie (pamięć przestała rosnąć) |
+| **Poprawki RTL-SDR** | tuner R82xx nie gubi ustawień po błędzie USB; zapisy, których dongiel nie przyjął, są ponawiane — żadne przestrojenie nie przepada; dongiel, który ogłuchnie (szum daleko poniżej jego zwykłego poziomu i nic nie słychać) albo ciągle odrzuca polecenia, jest sam otwierany ponownie, a skanowanie trwa dalej |
+| **Stabilność** | gniazda TCI i rigctld bez kręcącego się rdzenia na każdego klienta; kolejki stanu, mierników, spotów, SSTV i statusu satelity pod kontrolą przy zminimalizowanym oknie, a podgląd SSTV na żywo to jeden obraz dopisywany na miejscu (pamięć przestała rosnąć) |
 | **Satelity przez CAT** | Doppler dla radiów CAT (IC-7100, FT-991A): blokada SAT trzyma częstotliwość, przełączanie łączy ISS, poprawny Doppler po ponownym połączeniu, widmo audio radia CAT nie przesuwa się z Dopplerem |
 | **SSTV** | osobna galeria dla każdego radia, nazwy plików z datą i godziną UTC (`sstv-r4-2026-11-13_19-17-17_UTC.png`) |
 | **Start „jak było”** | po starcie skaner i blokada SAT wracają do stanu sprzed zamknięcia; okienka narzędzi (SCAN, SATELLITE) są osobne dla każdej karty |
