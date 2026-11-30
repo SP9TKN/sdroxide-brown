@@ -135,6 +135,13 @@ pub(in crate::app) struct SstvUi {
     /// In-progress incoming image (painted line-by-line).
     pub(in crate::app) rx_color: Option<egui::ColorImage>,
     pub(in crate::app) rx_tex: Option<egui::TextureHandle>,
+    /// Rows of `rx_color` painted since the texture was last written (first, last), and
+    /// whether a new picture started: written by [`SstvUi::upload_live`], once a frame, into
+    /// the same texture. A texture per decoded line piled up while the window was minimised and
+    /// went to the graphics card all at once on restore (SP9TKN, 2026-11-30: +515 MB for two
+    /// pictures; 2.5 GB after a night; sp9tkn.40 died of it with wgpu out of memory).
+    pub(in crate::app) rx_dirty: Option<(usize, usize)>,
+    pub(in crate::app) rx_new: bool,
     pub(in crate::app) rx_id: u32,
     /// The picture that has just finished arriving, held until the engine names
     /// the file it went into. Enlarging it then costs nothing, where fetching
@@ -252,6 +259,8 @@ impl Default for SstvUi {
             full_gone: false,
             rx_color: None,
             rx_tex: None,
+            rx_dirty: None,
+            rx_new: false,
             rx_id: 0,
             fresh: None,
             full_png: None,
@@ -291,10 +300,12 @@ impl SstvUi {
     pub(in crate::app) fn on_line(&mut self, id: u32, y: u16, rgb: &[u8], ctx: &egui::Context) {
         let Some(mode) = self.status.detected else { return };
         let (w, h) = mode.dimensions();
+        let _ = ctx;
         if self.rx_id != id || self.rx_color.is_none() {
             self.rx_id = id;
             self.rx_color =
                 Some(crate::sstv::color_image(&vec![0u8; w as usize * h as usize * 3], w, h));
+            self.rx_new = true;
         }
         let Some(ci) = self.rx_color.as_mut() else { return };
         let (w, h) = (w as usize, h as usize);
@@ -303,8 +314,39 @@ impl SstvUi {
             for x in 0..w {
                 ci.pixels[row + x] = Color32::from_rgb(rgb[x * 3], rgb[x * 3 + 1], rgb[x * 3 + 2]);
             }
+            self.mark_rows(y as usize, y as usize);
         }
-        self.rx_tex = Some(ctx.load_texture("sstv_rx", ci.clone(), egui::TextureOptions::NEAREST));
+    }
+
+    fn mark_rows(&mut self, first: usize, last: usize) {
+        self.rx_dirty = Some(match self.rx_dirty {
+            Some((a, b)) => (a.min(first), b.max(last)),
+            None => (first, last),
+        });
+    }
+
+    /// Write what was painted into the live picture since the last frame into its texture: the
+    /// whole picture once when a new one started, then only the rows that changed, in place.
+    /// Called by the panel while it is drawn, so nothing goes to the card while nobody looks.
+    pub(in crate::app) fn upload_live(&mut self, ctx: &egui::Context) {
+        let Some(ci) = self.rx_color.as_ref() else { return };
+        let fits = self.rx_tex.as_ref().is_some_and(|t| t.size() == ci.size);
+        if self.rx_new || !fits {
+            self.rx_tex = Some(ctx.load_texture("sstv_rx", ci.clone(), egui::TextureOptions::NEAREST));
+            self.rx_new = false;
+            self.rx_dirty = None;
+            return;
+        }
+        let Some((first, last)) = self.rx_dirty.take() else { return };
+        let [w, h] = ci.size;
+        if w == 0 || first >= h {
+            return;
+        }
+        let last = last.min(h - 1);
+        let rows = egui::ColorImage::new([w, last - first + 1], ci.pixels[first * w..(last + 1) * w].to_vec());
+        if let Some(t) = self.rx_tex.as_mut() {
+            t.set_partial([0, first], rows, egui::TextureOptions::NEAREST);
+        }
     }
 
     /// A completed picture arrived. The gallery entry comes from the engine a
@@ -332,14 +374,17 @@ impl SstvUi {
         gray: &[u8],
         ctx: &egui::Context,
     ) {
+        let _ = ctx;
         if self.rx_id != id || self.rx_color.is_none() || self.rx_dims != (w, h) {
             self.rx_id = id;
             self.rx_dims = (w, h);
             self.rx_color =
                 Some(crate::sstv::color_image(&vec![0u8; w as usize * h as usize * 3], w, h));
+            self.rx_new = true;
         }
         let Some(ci) = self.rx_color.as_mut() else { return };
         let (wu, hu) = (w as usize, h as usize);
+        let mut painted = None;
         for (row, pixels) in gray.chunks_exact(wu).enumerate() {
             let y = y as usize + row;
             if y >= hu {
@@ -348,8 +393,11 @@ impl SstvUi {
             for (x, &g) in pixels.iter().enumerate() {
                 ci.pixels[y * wu + x] = Color32::from_gray(g);
             }
+            painted = Some(painted.map_or((y, y), |(a, _): (usize, usize)| (a, y)));
         }
-        self.rx_tex = Some(ctx.load_texture("rifp_rx", ci.clone(), egui::TextureOptions::NEAREST));
+        if let Some((a, b)) = painted {
+            self.mark_rows(a, b);
+        }
     }
 
     /// RIFP: a complete, digest-verified picture arrived.
@@ -1268,6 +1316,8 @@ impl SdroxideApp {
                     } else {
                         egui::Layout::left_to_right(egui::Align::Min)
                     };
+                    // The live picture's new rows, into its one texture (see `upload_live`).
+                    self.sstv.upload_live(ui.ctx());
                     ui.with_layout(lay, |ui| {
                         // LIVE: the picture currently decoding, shown large.
                         sstv_section(ui, &tr!("sstv-live"), egui::vec2(live_w, row_h), |ui| {
@@ -4179,4 +4229,33 @@ fn no_single_chip_is_wider_than_the_narrowest_window() {
         "{label:?} is {w:.1} pt wide and the window has {avail:.1}: a chip that wide \
          cannot be pressed, which is the fault this row had"
     );
+}
+
+#[cfg(test)]
+mod live_texture_tests {
+    use super::*;
+
+    /// SP9TKN, 2026-11-30: a whole picture's lines arriving at once (a window restored after
+    /// SSTV was decoded while it was minimised) make one texture, written in place - not one
+    /// full-size texture per line, which took 515 MB of the graphics card for two pictures.
+    #[test]
+    fn a_burst_of_decoded_lines_makes_one_texture() {
+        let ctx = egui::Context::default();
+        let mut sstv = SstvUi::default();
+        sstv.status.detected = Some(sdroxide_types::SstvMode::Scottie1);
+        let (w, h) = sdroxide_types::SstvMode::Scottie1.dimensions();
+        let before = ctx.tex_manager().read().num_allocated();
+        let rgb = vec![200u8; w as usize * 3];
+        for y in 0..h {
+            sstv.on_line(7, y, &rgb, &ctx);
+        }
+        sstv.upload_live(&ctx);
+        // More lines of the same picture: written into the same texture.
+        for y in 0..10 {
+            sstv.on_line(7, y, &rgb, &ctx);
+        }
+        sstv.upload_live(&ctx);
+        assert_eq!(ctx.tex_manager().read().num_allocated(), before + 1);
+        assert_eq!(sstv.rx_tex.as_ref().map(|t| t.size()), Some([w as usize, h as usize]));
+    }
 }
