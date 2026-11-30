@@ -19,15 +19,18 @@
 namespace DSDcc
 {
 
+// Silent until asked (SP9TKN 2026-11-30): DSDDecoder's constructor logs a resetFrameSync line
+// before anyone can call setQuiet(), and sdroxide makes a decoder about once a second while the
+// scanner hops - that line was three quarters of the program's log.
 DSDLogger::DSDLogger()
 {
-    m_verbosity = 1;
+    m_verbosity = 0;
     m_logfp = stderr;
 }
 
 DSDLogger::DSDLogger(const char *filename)
 {
-    m_verbosity = 1;
+    m_verbosity = 0;
     m_logfp = fopen(filename, "w");
 
     if (!m_logfp) {
