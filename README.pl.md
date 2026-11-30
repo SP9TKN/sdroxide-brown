@@ -79,12 +79,12 @@ TCI i rigctld są blokujące dla każdego klienta, więc otwarte połączenie ni
 
 ## Paczka „Skaner SDR”
 
-**[Releases](https://github.com/SP9TKN/sdroxide-brown/releases)** → `sdr-scanner-package_2026-11-14_win64.zip`
-(276 MB, **po polsku**) — wszystko dla stacji-skanera w jednym folderze, bez instalacji:
+**[Releases](https://github.com/SP9TKN/sdroxide-brown/releases)** → `sdr-scanner-package_2026-11-30_win64.zip`
+(282 MB, **po polsku**) — wszystko dla stacji-skanera w jednym folderze, bez instalacji:
 
 | Folder / plik | Co to jest |
 |---|---|
-| `oxide\` | ta wersja SDR Oxide (`2.3.0.1-sp9tkn.25`), ustawienia startowe dla **dwóch odbiorników albo jednego**, **656 kanałów** (przemienniki SP6–SP9, simplex 2 m i 70 cm, PMR, CB) z listami „Skan 2m” i „Skan 70cm”, blokady szumów i korektor, głos Piper |
+| `oxide\` | ta wersja SDR Oxide (`2.3.0.1-sp9tkn.43`), ustawienia startowe dla **dwóch odbiorników albo jednego**, **656 kanałów** (przemienniki SP6–SP9, simplex 2 m i 70 cm, PMR, CB) z listami „Skan 2m” i „Skan 70cm”, blokady szumów i korektor, głos Piper |
 | `serwer\`, `firmware\` | [CYD-Monitor](https://github.com/SP9TKN/cyd-monitor): serwer (jeden plik exe) i firmware panelu dla płytek ILI9341 i ST7789 + esptool |
 | `rtl-sdr\` | Zadig (sterownik WinUSB) i biblioteka rtl-sdr do nadania dwóm donglom różnych numerów seryjnych |
 | `1-…cmd` … `5-…cmd` | kolejne kroki: sterownik → numery odbiorników → ustawienia Oxide i skróty na pulpicie → firmware panelu → serwer i autostart |

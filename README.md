@@ -78,12 +78,12 @@ rigctld sockets are blocking per client, so an open connection no longer takes a
 
 ## The SDR scanner package
 
-**[Releases](https://github.com/SP9TKN/sdroxide-brown/releases)** → `sdr-scanner-package_2026-11-14_win64.zip`
-(276 MB, **in Polish**) — everything for the scanner station in one folder, no installation:
+**[Releases](https://github.com/SP9TKN/sdroxide-brown/releases)** → `sdr-scanner-package_2026-11-30_win64.zip`
+(282 MB, **in Polish**) — everything for the scanner station in one folder, no installation:
 
 | Folder / file | What it is |
 |---|---|
-| `oxide\` | this build of SDR Oxide (`2.3.0.1-sp9tkn.25`), starter settings for **two receivers or one**, **656 channels** (repeaters of SP6–SP9, 2 m and 70 cm simplex, PMR, CB) with the scan lists "Skan 2m" and "Skan 70cm", squelch and EQ, the Piper voice |
+| `oxide\` | this build of SDR Oxide (`2.3.0.1-sp9tkn.43`), starter settings for **two receivers or one**, **656 channels** (repeaters of SP6–SP9, 2 m and 70 cm simplex, PMR, CB) with the scan lists "Skan 2m" and "Skan 70cm", squelch and EQ, the Piper voice |
 | `serwer\`, `firmware\` | [CYD-Monitor](https://github.com/SP9TKN/cyd-monitor): the server (single exe) and the panel firmware for ILI9341 and ST7789 boards + esptool |
 | `rtl-sdr\` | Zadig (WinUSB driver) and the rtl-sdr library for giving two dongles different serial numbers |
 | `1-…cmd` … `5-…cmd` | the steps: driver → serial numbers → Oxide settings and desktop shortcuts → panel firmware → server and autostart |
